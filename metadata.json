@@ -1,0 +1,11 @@
+{
+  "name": "GlowAI",
+  "description": "AI-Based Facial Skin Analysis and Personalized Skincare Recommendation System with 10-second multi-frame scan, region mapping, and intelligent history chatbot.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

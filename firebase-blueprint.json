@@ -1,0 +1,47 @@
+{
+  "entities": {
+    "users": {
+      "title": "Users",
+      "description": "User profiles and skincare history",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "age": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name"]
+    },
+    "users/skinAnalyses": {
+      "title": "Skin Analyses",
+      "description": "Historical skin analysis scans for users",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "format": "date-time" },
+        "skinType": { "type": "string" },
+        "skinCondition": { "type": "string" },
+        "acneDetected": { "type": "boolean" },
+        "acneRegions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "confidence": { "type": "number" },
+        "contributingFactors": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "skincareSuggestions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "lifestyleSuggestions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "explanation": { "type": "string" },
+        "lowConfidenceWarning": { "type": "boolean" }
+      },
+      "required": ["date", "skinType", "acneDetected", "confidence"]
+    }
+  }
+}
