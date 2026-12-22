@@ -12,19 +12,23 @@ import { FloatingQuickBar } from './components/FloatingQuickBar';
 import { FloatingChatWidget } from './components/FloatingChatWidget';
 import { VoiceCommandControl } from './components/VoiceCommandControl';
 import { useVoiceCommands } from './hooks/useVoiceCommands';
-import { SkinAnalysisResult, UserProfile, ShopItem, CartItem, SkinQuestionnaireAnswers, SendSkinReportResponse } from './types';
-import { 
-  getUserProfile, 
-  saveUserProfile, 
-  saveSkinAnalysis, 
-  getUserSkinAnalyses, 
-  getCartFromDb, 
+import {
+  getUserProfile,
+  saveUserProfile,
+  saveSkinAnalysis,
+  getUserSkinAnalyses,
+  deleteSkinAnalysis,
+  clearStoredScanImages,
+  getCartFromDb,
   saveCartToDb,
   checkDatabaseAvailability,
   ensureDatabaseAndUserInitialized,
   auth,
   logoutUser
 } from './lib/firebase';
+import { OnboardingQuestionnaire } from './components/OnboardingQuestionnaire';
+import { QrAccessModal } from './components/QrAccessModal';
+import { SkinAnalysisResult, UserProfile, ShopItem, CartItem, SkinQuestionnaireAnswers, OnboardingQuestionnaireAnswers, SendSkinReportResponse } from './types';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { AuthPage } from './components/auth/AuthPage';
 import { LandingHero } from './components/LandingHero';
@@ -101,11 +105,17 @@ export function App() {
   });
   const [autoSaveNotification, setAutoSaveNotification] = useState<string | null>(null);
 
+  const [previousTab, setPreviousTab] = useState<'home' | 'scan' | 'report' | 'history' | 'chat' | 'hardware'>('home');
   const setActiveTab = (newTab: 'home' | 'scan' | 'report' | 'history' | 'chat' | 'hardware') => {
-    const currentIndex = TAB_INDEX_MAP[activeTab] ?? 0;
-    const nextIndex = TAB_INDEX_MAP[newTab] ?? 0;
-    setSlideDirection(nextIndex >= currentIndex ? 1 : -1);
-    setActiveTabState(newTab);
+    setActiveTabState((prevTab) => {
+      if (prevTab !== newTab) {
+        setPreviousTab(prevTab);
+      }
+      const currentIndex = TAB_INDEX_MAP[prevTab] ?? 0;
+      const nextIndex = TAB_INDEX_MAP[newTab] ?? 0;
+      setSlideDirection(nextIndex >= currentIndex ? 1 : -1);
+      return newTab;
+    });
   };
 
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
@@ -120,11 +130,22 @@ export function App() {
   const [isCheckupDismissed, setIsCheckupDismissed] = useState(false);
   const [autoStartScanTrigger, setAutoStartScanTrigger] = useState<number>(0);
 
-  // Firebase Authentication & Route Protection State
+  // Firebase Authentication, Onboarding & Route Protection State
   const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
+  const [authInitialized, setAuthInitialized] = useState(false);
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [showAuthPage, setShowAuthPage] = useState(false);
-  const [authPageMode, setAuthPageMode] = useState<'login' | 'signup'>('login');
+  const [authPageMode, setAuthPageMode] = useState<'login' | 'signup'>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('access') === 'qr') return 'signup';
+    }
+    return 'login';
+  });
   const [redirectTabAfterAuth, setRedirectTabAfterAuth] = useState<'home' | 'scan' | 'report' | 'history' | 'chat' | 'hardware' | null>(null);
+  const redirectTabRef = useRef<'home' | 'scan' | 'report' | 'history' | 'chat' | 'hardware' | null>(null);
+  const isNewSignupRef = useRef(false);
 
   // Email report delivery tracking
   const sentReportEmailsRef = useRef<Set<string>>(new Set());
@@ -134,7 +155,7 @@ export function App() {
 
   // Pause Lenis window scroll whenever a modal is open so modal content scrolls naturally
   useEffect(() => {
-    const isAnyModalOpen = isShopModalOpen || isProfileModalOpen || isGmailModalOpen || showAuthPage;
+    const isAnyModalOpen = isShopModalOpen || isProfileModalOpen || isGmailModalOpen || isQrModalOpen || showAuthPage;
     const lenis = (window as any).__lenis;
     if (lenis) {
       if (isAnyModalOpen) {
@@ -143,7 +164,7 @@ export function App() {
         lenis.start();
       }
     }
-  }, [isShopModalOpen, isProfileModalOpen, isGmailModalOpen, showAuthPage]);
+  }, [isShopModalOpen, isProfileModalOpen, isGmailModalOpen, isQrModalOpen, showAuthPage]);
 
   // Web Speech API Voice Command Controller
   const voiceState = useVoiceCommands({
@@ -245,7 +266,8 @@ export function App() {
       'Prioritize 7-8 hours of sleep to reduce stress-induced skin dullness.'
     ]
   });
-  const loadUserDataForId = async (targetUserId: string, fallbackName?: string, fallbackAge?: number) => {
+  const loadUserDataForId = async (targetUserId: string, fallbackName?: string, fallbackAge?: number): Promise<UserProfile | null> => {
+    let resolvedProfile: UserProfile | null = null;
     try {
       setCurrentReport(null);
       setHistory([]);
@@ -253,6 +275,7 @@ export function App() {
 
       const storedProfile = await getUserProfile(targetUserId);
       if (storedProfile) {
+        resolvedProfile = storedProfile;
         setUserProfile(storedProfile);
       } else {
         const newProfile: UserProfile = {
@@ -265,6 +288,7 @@ export function App() {
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
+        resolvedProfile = newProfile;
         setUserProfile(newProfile);
         await saveUserProfile(newProfile);
       }
@@ -294,6 +318,7 @@ export function App() {
     } catch (err) {
       console.warn('User data loading warning:', err);
     }
+    return resolvedProfile;
   };
 
   // Switch User Session Handler
@@ -323,30 +348,43 @@ export function App() {
         try {
           localStorage.setItem('glowai_active_user_id', firebaseUser.uid);
         } catch {}
-        await loadUserDataForId(
+        const loadedProfile = await loadUserDataForId(
           firebaseUser.uid,
           firebaseUser.displayName || 'Glow User',
           22
         );
-        if (redirectTabAfterAuth) {
-          setActiveTab(redirectTabAfterAuth);
-          setRedirectTabAfterAuth(null);
+        const shouldShowOnboarding =
+          isNewSignupRef.current || loadedProfile?.onboardingCompleted === false;
+        isNewSignupRef.current = false;
+        setNeedsOnboarding(shouldShowOnboarding);
+
+        if (!shouldShowOnboarding) {
+          const target = redirectTabRef.current;
+          if (target) {
+            setActiveTab(target);
+            redirectTabRef.current = null;
+            setRedirectTabAfterAuth(null);
+          }
         }
       } else {
-        // Use guest/active user ID if available
-        const activeUserId = getInitialActiveUserId();
-        await loadUserDataForId(activeUserId, 'User', 22);
+        isNewSignupRef.current = false;
+        setNeedsOnboarding(false);
+        setHistory([]);
+        setCurrentReport(null);
+        setCartItems([]);
       }
+      setAuthInitialized(true);
     });
 
     return () => unsubscribe();
-  }, [redirectTabAfterAuth]);
+  }, []);
 
   // Real Logout Handler
   const handleLogout = async () => {
     try {
       await logoutUser();
       setCurrentUser(null);
+      setNeedsOnboarding(false);
       setHistory([]);
       setCurrentReport(null);
       setCartItems([]);
@@ -360,6 +398,7 @@ export function App() {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       });
+      setActiveTab('home');
       setAuthPageMode('login');
       setShowAuthPage(true);
     } catch (err) {
@@ -369,13 +408,49 @@ export function App() {
 
   // Auth-Protected Tab Navigation
   const handleTabChangeWithAuth = (newTab: 'home' | 'scan' | 'report' | 'history' | 'chat' | 'hardware') => {
-    if (!currentUser && (newTab === 'report' || newTab === 'history' || newTab === 'chat')) {
+    if (!currentUser) {
+      redirectTabRef.current = newTab;
       setRedirectTabAfterAuth(newTab);
       setAuthPageMode('login');
       setShowAuthPage(true);
       return;
     }
     setActiveTab(newTab);
+  };
+
+  const handleDeleteScan = async (scanId: string) => {
+    if (!userProfile.userId) return;
+    await deleteSkinAnalysis(userProfile.userId, scanId);
+    setHistory((prev) => {
+      const next = prev.filter((item) => item.id !== scanId);
+      if (currentReport?.id === scanId) {
+        setCurrentReport(next[0] || null);
+        setIsCurrentSaved(next.length > 0);
+      }
+      return next;
+    });
+  };
+
+  const handleCompleteOnboarding = async (answers: OnboardingQuestionnaireAnswers) => {
+    const mappedSkinType =
+      answers.skinType === 'Not Sure' ? (userProfile.skinType || 'Normal') : answers.skinType;
+    const mappedConcern =
+      answers.mainConcern === 'None'
+        ? answers.skincareGoal
+        : `${answers.mainConcern} • ${answers.skincareGoal}`;
+
+    const updatedProfile: UserProfile = {
+      ...userProfile,
+      skinType: mappedSkinType,
+      primaryConcern: mappedConcern,
+      onboardingQuestionnaire: answers,
+      onboardingCompleted: true,
+      updatedAt: new Date().toISOString()
+    };
+    setUserProfile(updatedProfile);
+    await saveUserProfile(updatedProfile);
+    setNeedsOnboarding(false);
+    setActiveTab('home');
   };
 
   // Sync cart changes with database
@@ -442,6 +517,14 @@ export function App() {
         result.capturedFrame = frames[0];
       }
 
+      // Immediately present the scan report so database/cache delays never block results
+      result.id = result.id || `scan_${Date.now()}`;
+      if (result.userId === userProfile.userId) {
+        setCurrentReport(result);
+        setIsCurrentSaved(false);
+      }
+      setActiveTab('report');
+
       // Automatically sync the detected skin type to active profile if confident
       if (result.skinType && result.skinType !== 'Unknown' && !result.lowConfidenceWarning) {
         setUserProfile((prev) => {
@@ -452,27 +535,26 @@ export function App() {
       }
 
       // Automatically persist to user's isolated Firestore collection
-      const scanId = await saveSkinAnalysis(userProfile.userId, result);
-      result.id = scanId;
+      try {
+        const scanId = await saveSkinAnalysis(userProfile.userId, result);
+        result.id = scanId;
+        if (result.userId === userProfile.userId) {
+          setCurrentReport({ ...result });
+          setIsCurrentSaved(true);
+        }
 
-      // Verify that the prediction belongs to the current authenticated user's latest scan
-      if (result.userId === userProfile.userId) {
-        setCurrentReport(result);
-        setIsCurrentSaved(true);
+        setAutoSaveNotification('✓ Scan automatically pushed to Cloud Database (Firestore)!');
+        setTimeout(() => setAutoSaveNotification(null), 5000);
+
+        // Refresh user's isolated history
+        const updatedHistory = await getUserSkinAnalyses(userProfile.userId);
+        const verifiedHistory = updatedHistory.filter(
+          (item) => item.userId === userProfile.userId && !item.id.startsWith('baseline-')
+        );
+        setHistory(verifiedHistory);
+      } catch (saveErr) {
+        console.warn('Scan persistence warning (report still displayed):', saveErr);
       }
-
-      setAutoSaveNotification('✓ Scan automatically pushed to Cloud Database (Firestore)!');
-      setTimeout(() => setAutoSaveNotification(null), 5000);
-
-      // Refresh user's isolated history
-      const updatedHistory = await getUserSkinAnalyses(userProfile.userId);
-      const verifiedHistory = updatedHistory.filter(
-        (item) => item.userId === userProfile.userId && !item.id.startsWith('baseline-')
-      );
-      setHistory(verifiedHistory);
-
-      // Switch to report tab to immediately present user's real AI scan report
-      setActiveTab('report');
 
       // Automatic email dispatch after final report is generated & validated
       const effectiveEmail = (
@@ -481,7 +563,7 @@ export function App() {
         (typeof window !== 'undefined' ? localStorage.getItem('glowai_user_email') : null)
       )?.trim();
 
-      const currentScanId = result.id || scanId || `scan_${Date.now()}`;
+      const currentScanId = result.id || `scan_${Date.now()}`;
       const sessionKey = `glowai_emailed_${currentScanId}`;
       const alreadySentInSession = typeof window !== 'undefined' && sessionStorage.getItem(sessionKey);
 
@@ -511,9 +593,6 @@ export function App() {
             console.warn('[App] Auto-send email error:', err);
           });
       }
-
-      // Switch to report tab
-      setActiveTab('report');
     } catch (err: any) {
       console.error('Scan analysis error:', err);
       setAnalysisError(err?.message || 'Failed to complete skin analysis. Please retry scan.');
@@ -588,37 +667,74 @@ export function App() {
   const orb2Y = useTransform(scrollY, [0, 800], [0, -110]);
   const orb3Y = useTransform(scrollY, [0, 800], [0, -50]);
 
-  // Full-Screen / Modal Auth View
-  if (showAuthPage) {
+  // Auth session initialization loader
+  if (!authInitialized) {
+    return (
+      <div className="min-h-screen bg-[#020617] bg-cyber-glow bg-tech-grid text-slate-100 flex flex-col items-center justify-center p-6">
+        <div className="w-12 h-12 rounded-2xl border-2 border-teal-400/30 border-t-teal-400 animate-spin mb-4" />
+        <p className="text-xs font-mono uppercase tracking-widest text-teal-300">
+          Initializing GlowAI Session...
+        </p>
+      </div>
+    );
+  }
+
+  // First Page: Register / Sign In for unauthenticated visitors (including QR entry)
+  if (!currentUser || showAuthPage) {
     return (
       <SmoothScroll>
         <CustomCursor />
         <div className="relative min-h-screen bg-[#020617]">
-          {/* Back button to return to dashboard */}
-          <button
-            type="button"
-            onClick={() => setShowAuthPage(false)}
-            className="fixed top-6 left-6 z-50 px-4 py-2 rounded-2xl bg-slate-900/90 border border-slate-700 text-xs font-bold text-slate-300 hover:text-white flex items-center gap-2 transition-all shadow-xl hover:scale-105 cursor-pointer backdrop-blur-xl"
-          >
-            <span>← Back to GlowAI</span>
-          </button>
+          {currentUser && (
+            <button
+              type="button"
+              onClick={() => setShowAuthPage(false)}
+              className="fixed top-6 left-6 z-50 px-4 py-2 rounded-2xl bg-slate-900/90 border border-slate-700 text-xs font-bold text-slate-300 hover:text-white flex items-center gap-2 transition-all shadow-xl hover:scale-105 cursor-pointer backdrop-blur-xl"
+            >
+              <span>← Back to GlowAI</span>
+            </button>
+          )}
 
           <AuthPage
             initialMode={authPageMode}
-            onAuthSuccess={async (user) => {
+            onAuthSuccess={async (user, isNewUser) => {
+              isNewSignupRef.current = !!isNewUser;
               setCurrentUser(user);
               setShowAuthPage(false);
               try {
                 localStorage.setItem('glowai_active_user_id', user.uid);
               } catch {}
-              await loadUserDataForId(user.uid, user.displayName || 'Glow User', 22);
-              if (redirectTabAfterAuth) {
-                setActiveTab(redirectTabAfterAuth);
+              const loadedProfile = await loadUserDataForId(user.uid, user.displayName || 'Glow User', 22);
+              const shouldOnboard = !!isNewUser || loadedProfile?.onboardingCompleted === false;
+              setNeedsOnboarding(shouldOnboard);
+              if (shouldOnboard) {
+                return;
+              }
+              const target = redirectTabRef.current;
+              if (target) {
+                setActiveTab(target);
+                redirectTabRef.current = null;
                 setRedirectTabAfterAuth(null);
+              } else {
+                setActiveTab('home');
               }
             }}
           />
         </div>
+      </SmoothScroll>
+    );
+  }
+
+  // Post-registration 5-question skin onboarding wizard
+  if (currentUser && needsOnboarding) {
+    return (
+      <SmoothScroll>
+        <CustomCursor />
+        <OnboardingQuestionnaire
+          userName={userProfile.name || currentUser.displayName || 'there'}
+          initialAnswers={userProfile.onboardingQuestionnaire}
+          onComplete={handleCompleteOnboarding}
+        />
       </SmoothScroll>
     );
   }
@@ -689,6 +805,7 @@ export function App() {
             }
           }}
           onOpenOrders={() => setIsShopModalOpen(true)}
+          onOpenQrModal={() => setIsQrModalOpen(true)}
           onLogout={handleLogout}
         />
 
@@ -1020,6 +1137,16 @@ export function App() {
                   onUpdateSkinType={(st) => {
                     setUserProfile((prev) => ({ ...prev, skinType: st }));
                   }}
+                  onAcceptPrivacyConsent={() => {
+                    const updated: UserProfile = {
+                      ...userProfile,
+                      privacyConsentAccepted: true,
+                      privacyConsentAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString()
+                    };
+                    setUserProfile(updated);
+                    saveUserProfile(updated).catch(console.warn);
+                  }}
                   autoStartScanTrigger={autoStartScanTrigger}
                 />
               </motion.div>
@@ -1098,6 +1225,7 @@ export function App() {
                     setActiveTab('report');
                   }}
                   onNewScanClick={() => setActiveTab('scan')}
+                  onDeleteScan={handleDeleteScan}
                 />
               </motion.div>
             )}
@@ -1123,6 +1251,7 @@ export function App() {
                     setAutoStartScanTrigger(Date.now());
                   }}
                   onOpenProfile={() => setIsProfileModalOpen(true)}
+                  onBack={() => setActiveTab(previousTab && previousTab !== 'chat' ? previousTab : 'home')}
                 />
               </motion.div>
             )}
@@ -1150,8 +1279,38 @@ export function App() {
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
         currentProfile={userProfile}
+        userEmail={currentUser?.email || userProfile.email}
         onSaveProfile={handleSaveProfile}
-        onSwitchUser={handleSwitchUser}
+        onOpenHistory={() => {
+          setIsProfileModalOpen(false);
+          setActiveTab('history');
+        }}
+        onClearScanImages={async () => {
+          await clearStoredScanImages(userProfile.userId);
+          const refreshed = await getUserSkinAnalyses(userProfile.userId);
+          setHistory(refreshed);
+          if (currentReport) {
+            const updatedCurrent = refreshed.find((item) => item.id === currentReport.id) || null;
+            setCurrentReport(updatedCurrent);
+          }
+        }}
+        onAccountDeleted={() => {
+          setIsProfileModalOpen(false);
+          setCurrentUser(null);
+          setHistory([]);
+          setCurrentReport(null);
+          setCartItems([]);
+          setNeedsOnboarding(false);
+          setActiveTab('home');
+          setAuthPageMode('signup');
+          setShowAuthPage(true);
+        }}
+      />
+
+      {/* QR Code Access & Smartphone Onboarding Modal */}
+      <QrAccessModal
+        isOpen={isQrModalOpen}
+        onClose={() => setIsQrModalOpen(false)}
       />
 
       {/* Glow Care Marketplace & Shopping Cart Modal */}
@@ -1216,38 +1375,6 @@ export function App() {
           }
         }}
       />
-
-      {/* Firebase Authentication Modal / Overlay */}
-      {showAuthPage && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/80 backdrop-blur-md flex items-center justify-center p-2 sm:p-4" data-lenis-prevent>
-          <div className="relative w-full max-w-5xl my-auto">
-            <button
-              onClick={() => setShowAuthPage(false)}
-              className="absolute top-4 right-4 z-50 p-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-700 transition-colors"
-              title="Close authentication modal"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <AuthPage
-              initialMode={authPageMode}
-              onAuthSuccess={async (user) => {
-                setShowAuthPage(false);
-                setCurrentUser(user);
-                try {
-                  localStorage.setItem('glowai_active_user_id', user.uid);
-                } catch {}
-                await loadUserDataForId(user.uid, user.displayName || 'Glow User', 22);
-                if (redirectTabAfterAuth) {
-                  setActiveTab(redirectTabAfterAuth);
-                  setRedirectTabAfterAuth(null);
-                } else {
-                  setActiveTab('home');
-                }
-              }}
-            />
-          </div>
-        </div>
-      )}
 
       </div>
     </SmoothScroll>

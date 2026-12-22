@@ -367,7 +367,7 @@ function detectWithFeatureCascade(
   const imgData = ctx.getImageData(0, 0, width, height);
   const data = imgData.data;
 
-  // 1. Skin tone extraction across coarse grid
+  // 1. Fitzpatrick I-VI skin tone extraction across coarse grid
   const step = 4;
   let minX = width;
   let maxX = 0;
@@ -376,6 +376,10 @@ function detectWithFeatureCascade(
   let skinCount = 0;
   let sumX = 0;
   let sumY = 0;
+  let lumSum = 0;
+  let lumSqSum = 0;
+  let totalLumSum = 0;
+  let totalGridSamples = 0;
 
   for (let y = 0; y < height; y += step) {
     for (let x = 0; x < width; x += step) {
@@ -383,37 +387,70 @@ function detectWithFeatureCascade(
       const r = data[idx];
       const g = data[idx + 1];
       const b = data[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      totalLumSum += lum;
+      totalGridSamples++;
 
-      // Normalized skin check
-      if (r > 30 && g > 20 && b > 15 && r > g - 8 && r > b - 8) {
-        const total = r + g + b;
-        const rn = r / total;
-        const gn = g / total;
-        if (rn > 0.30 && rn < 0.68 && gn > 0.21 && gn < 0.46) {
-          skinCount++;
-          sumX += x;
-          sumY += y;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
+      // YCbCr + RGB skin check covering Fitzpatrick I through VI while rejecting pitch-black & non-skin hues
+      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+      const isYCbCrSkin = lum >= 18 && lum <= 248 && cb >= 74 && cb <= 132 && cr >= 131 && cr <= 178 && r > g - 4 && r > b;
+
+      if (isYCbCrSkin) {
+        skinCount++;
+        lumSum += lum;
+        lumSqSum += lum * lum;
+        sumX += x;
+        sumY += y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
       }
     }
   }
 
+  const avgFrameLum = totalLumSum / Math.max(1, totalGridSamples);
+  // Reject pitch-black or covered camera frames immediately
+  if (avgFrameLum < 18) return [];
+
   const totalSamples = (width / step) * (height / step);
   const skinCoverage = skinCount / totalSamples;
 
-  // Forgiving skin coverage threshold (at least 4% of frame or 35 samples)
-  if (skinCoverage < 0.04 || skinCount < 35) return [];
+  // Require meaningful skin coverage (at least 6% of frame or 45 samples)
+  if (skinCoverage < 0.06 || skinCount < 45) return [];
+
+  const avgSkinLum = lumSum / skinCount;
+  const skinLumVariance = Math.max(0, (lumSqSum / skinCount) - avgSkinLum * avgSkinLum);
+  const skinLumStdDev = Math.sqrt(skinLumVariance);
+
+  // Reject uniform flat surfaces / completely featureless dark silhouettes
+  if (avgSkinLum < 22 || skinLumStdDev < 6) return [];
 
   const fWidth = maxX - minX;
   const fHeight = maxY - minY;
-  if (fWidth < width * 0.12 || fHeight < height * 0.14) return [];
+  if (fWidth < width * 0.16 || fHeight < height * 0.18) return [];
 
   const aspect = fWidth / fHeight;
-  if (aspect < 0.45 || aspect > 1.55) return [];
+  if (aspect < 0.50 || aspect > 1.45) return [];
+
+  // Facial structure check: verify contrast variation across eye/forehead bands inside candidate box
+  const boxCenterX = Math.floor((minX + maxX) / 2);
+  const eyeBandY = Math.floor(minY + fHeight * 0.36);
+  const cheekBandY = Math.floor(minY + fHeight * 0.58);
+  let bandLumDiff = 0;
+  let bandSamples = 0;
+  for (let dx = -Math.floor(fWidth * 0.25); dx <= Math.floor(fWidth * 0.25); dx += 4) {
+    const px = Math.max(0, Math.min(width - 1, boxCenterX + dx));
+    const eyeIdx = (Math.max(0, Math.min(height - 1, eyeBandY)) * width + px) * 4;
+    const cheekIdx = (Math.max(0, Math.min(height - 1, cheekBandY)) * width + px) * 4;
+    const eyeLum = 0.299 * data[eyeIdx] + 0.587 * data[eyeIdx + 1] + 0.114 * data[eyeIdx + 2];
+    const cheekLum = 0.299 * data[cheekIdx] + 0.587 * data[cheekIdx + 1] + 0.114 * data[cheekIdx + 2];
+    bandLumDiff += Math.abs(cheekLum - eyeLum);
+    bandSamples++;
+  }
+  const avgBandContrast = bandSamples > 0 ? bandLumDiff / bandSamples : 0;
+  if (avgBandContrast < 4.5 && skinLumStdDev < 9) return [];
 
   const xMinNorm = Math.max(0, minX / width);
   const yMinNorm = Math.max(0, minY / height);

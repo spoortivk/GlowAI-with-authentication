@@ -19,6 +19,10 @@ import {
   sendPasswordResetEmail, 
   signOut, 
   updateProfile,
+  updatePassword,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
+  deleteUser,
   onAuthStateChanged,
   User 
 } from 'firebase/auth';
@@ -27,7 +31,8 @@ import {
   ref as rtdbRef, 
   set as rtdbSet, 
   get as rtdbGet, 
-  update as rtdbUpdate 
+  update as rtdbUpdate,
+  remove as rtdbRemove
 } from 'firebase/database';
 import firebaseConfigData from '../../firebase-applet-config.json';
 import { UserProfile, SkinAnalysisResult, CartItem, Order, ChatMessage, ChatConversation, CreatorProject } from '../types';
@@ -103,6 +108,44 @@ export async function checkDatabaseAvailability(): Promise<{ available: boolean;
       projectId: firebaseConfig.projectId
     };
   }
+}
+
+// Safe LocalStorage setter to avoid QuotaExceededError crashes
+function safeLocalStorageSet(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn(`[Storage] Failed to cache "${key}" in localStorage:`, err);
+    return false;
+  }
+}
+
+// Cache skin analyses safely without exceeding browser 5MB localStorage quota
+function cacheAnalysesSafely(key: string, list: SkinAnalysisResult[]): void {
+  if (safeLocalStorageSet(key, JSON.stringify(list))) {
+    return;
+  }
+
+  // Strip heavy base64 capturedFrame from older scans first (keep latest frame only)
+  const trimmedOlderFrames = list.map((item, idx) =>
+    idx === 0 ? item : { ...item, capturedFrame: undefined }
+  );
+  if (safeLocalStorageSet(key, JSON.stringify(trimmedOlderFrames))) {
+    return;
+  }
+
+  // Strip all capturedFrame strings and cap cached history to 15 items
+  const compactList = list.slice(0, 15).map((item) => ({
+    ...item,
+    capturedFrame: undefined
+  }));
+  if (safeLocalStorageSet(key, JSON.stringify(compactList))) {
+    return;
+  }
+
+  // Last resort: keep only the 3 most recent compact items
+  safeLocalStorageSet(key, JSON.stringify(compactList.slice(0, 3)));
 }
 
 /**
@@ -315,6 +358,7 @@ export async function signupWithEmail(
     occupation: 'Individual',
     primaryConcern: 'Skin Health & Radiance',
     skinType: 'Normal',
+    onboardingCompleted: false,
     createdAt: now,
     updatedAt: now,
     lastLoginAt: now
@@ -367,11 +411,9 @@ export function formatAuthError(err: any): string {
 // ----------------------------------------------------
 export async function saveUserProfile(profile: UserProfile): Promise<void> {
   const LOCAL_USER_KEY = `glowai_user_${profile.userId}`;
-  localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(profile));
+  safeLocalStorageSet(LOCAL_USER_KEY, JSON.stringify(profile));
   if (profile.email) {
-    try {
-      localStorage.setItem('glowai_user_email', profile.email);
-    } catch {}
+    safeLocalStorageSet('glowai_user_email', profile.email);
   }
 
   // 1. Sync update to Realtime Database if available
@@ -404,6 +446,10 @@ export async function saveUserProfile(profile: UserProfile): Promise<void> {
       occupation: profile.occupation || 'Individual',
       primaryConcern: profile.primaryConcern || 'Skin Health & Radiance',
       skinType: profile.skinType || 'Normal',
+      onboardingCompleted: profile.onboardingCompleted,
+      onboardingQuestionnaire: profile.onboardingQuestionnaire,
+      privacyConsentAccepted: profile.privacyConsentAccepted,
+      privacyConsentAt: profile.privacyConsentAt,
       createdAt: profile.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       lastLoginAt: profile.lastLoginAt || new Date().toISOString()
@@ -458,11 +504,15 @@ export async function getUserProfile(userId: string): Promise<UserProfile | null
         occupation: data.occupation || localData?.occupation || 'Individual',
         primaryConcern: data.primaryConcern || localData?.primaryConcern || 'Skin Health & Radiance',
         skinType: data.skinType || localData?.skinType || 'Normal',
+        onboardingCompleted: data.onboardingCompleted !== undefined ? data.onboardingCompleted : localData?.onboardingCompleted,
+        onboardingQuestionnaire: data.onboardingQuestionnaire || localData?.onboardingQuestionnaire,
+        privacyConsentAccepted: data.privacyConsentAccepted !== undefined ? data.privacyConsentAccepted : localData?.privacyConsentAccepted,
+        privacyConsentAt: data.privacyConsentAt || localData?.privacyConsentAt,
         createdAt: rtdbProfile?.createdAt || data.createdAt || localData?.createdAt || new Date().toISOString(),
         updatedAt: data.updatedAt || new Date().toISOString(),
         lastLoginAt: rtdbProfile?.lastLoginAt || data.lastLoginAt || localData?.lastLoginAt || undefined
       };
-      localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(mergedProfile));
+      safeLocalStorageSet(LOCAL_USER_KEY, JSON.stringify(mergedProfile));
       return mergedProfile;
     }
   } catch (err) {
@@ -484,7 +534,7 @@ export async function getUserProfile(userId: string): Promise<UserProfile | null
       updatedAt: new Date().toISOString(),
       lastLoginAt: rtdbProfile.lastLoginAt || localData?.lastLoginAt || undefined
     };
-    localStorage.setItem(LOCAL_USER_KEY, JSON.stringify(fallbackFromRtdb));
+    safeLocalStorageSet(LOCAL_USER_KEY, JSON.stringify(fallbackFromRtdb));
     return fallbackFromRtdb;
   }
 
@@ -554,17 +604,22 @@ export async function saveSkinAnalysis(userId: string, analysis: SkinAnalysisRes
     disclaimer: analysis.disclaimer || 'Facial mapping and skin analysis are visual observations only.'
   };
 
-  // 2. Save immediately to LocalStorage cache
+  // 2. Save immediately to LocalStorage cache (safely handling storage quota)
   const LOCAL_ANALYSES_KEY = `glowai_analyses_${userId}`;
-  const existingLocal = localStorage.getItem(LOCAL_ANALYSES_KEY);
-  const localList: SkinAnalysisResult[] = existingLocal ? JSON.parse(existingLocal) : [];
+  let localList: SkinAnalysisResult[] = [];
+  try {
+    const existingLocal = localStorage.getItem(LOCAL_ANALYSES_KEY);
+    localList = existingLocal ? JSON.parse(existingLocal) : [];
+  } catch {
+    localList = [];
+  }
   const existingIdx = localList.findIndex(item => item.id === analysisId);
   if (existingIdx >= 0) {
     localList[existingIdx] = fullAnalysis;
   } else {
     localList.unshift(fullAnalysis);
   }
-  localStorage.setItem(LOCAL_ANALYSES_KEY, JSON.stringify(localList));
+  cacheAnalysesSafely(LOCAL_ANALYSES_KEY, localList);
 
   // 3. Automatically push to Firestore database
   let pushSuccess = false;
@@ -687,7 +742,7 @@ export async function getUserSkinAnalyses(userId: string): Promise<SkinAnalysisR
         }
         return remote;
       });
-      localStorage.setItem(LOCAL_ANALYSES_KEY, JSON.stringify(mergedList));
+      cacheAnalysesSafely(LOCAL_ANALYSES_KEY, mergedList);
       return mergedList;
     }
   } catch (err) {
@@ -697,12 +752,114 @@ export async function getUserSkinAnalyses(userId: string): Promise<SkinAnalysisR
   return localList;
 }
 
+export async function deleteSkinAnalysis(userId: string, analysisId: string): Promise<void> {
+  if (!userId || !analysisId) return;
+
+  const LOCAL_ANALYSES_KEY = `glowai_analyses_${userId}`;
+  try {
+    const existingLocal = localStorage.getItem(LOCAL_ANALYSES_KEY);
+    if (existingLocal) {
+      const localList: SkinAnalysisResult[] = JSON.parse(existingLocal);
+      const filtered = localList.filter((item) => item.id !== analysisId);
+      cacheAnalysesSafely(LOCAL_ANALYSES_KEY, filtered);
+    }
+  } catch (err) {
+    console.warn('[Storage] Warning deleting scan from local cache:', err);
+  }
+
+  try {
+    await ensureAuth();
+    const scanRef = doc(db, 'users', userId, 'skinAnalyses', analysisId);
+    await deleteDoc(scanRef);
+    console.log(`[Firebase] Deleted skin analysis ${analysisId} for user ${userId}`);
+  } catch (err) {
+    console.warn('[Firebase] Warning deleting skin analysis from Firestore:', err);
+  }
+}
+
+export async function clearStoredScanImages(userId: string): Promise<void> {
+  if (!userId) return;
+  const LOCAL_ANALYSES_KEY = `glowai_analyses_${userId}`;
+  try {
+    const existingLocal = localStorage.getItem(LOCAL_ANALYSES_KEY);
+    if (existingLocal) {
+      const localList: SkinAnalysisResult[] = JSON.parse(existingLocal);
+      const stripped = localList.map((item) => ({ ...item, capturedFrame: undefined }));
+      cacheAnalysesSafely(LOCAL_ANALYSES_KEY, stripped);
+    }
+  } catch {}
+}
+
+export async function changeUserPassword(currentPassword: string, newPassword: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('You must be signed in with an email account to change your password.');
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
+}
+
+export async function deleteUserAccountAndData(currentPassword: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('You must be signed in to delete your account.');
+  }
+  const userId = user.uid;
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+
+  // 1. Delete subcollections in Firestore
+  const subcollections = ['skinAnalyses', 'cart', 'orders', 'chatMessages', 'creatorProjects'];
+  for (const sub of subcollections) {
+    try {
+      const snap = await getDocs(collection(db, 'users', userId, sub));
+      await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+    } catch {}
+  }
+
+  // Delete conversations & their nested messages
+  try {
+    const convSnap = await getDocs(collection(db, 'users', userId, 'conversations'));
+    for (const cDoc of convSnap.docs) {
+      const msgSnap = await getDocs(collection(db, 'users', userId, 'conversations', cDoc.id, 'messages'));
+      await Promise.all(msgSnap.docs.map((m) => deleteDoc(m.ref)));
+      await deleteDoc(cDoc.ref);
+    }
+  } catch {}
+
+  // Delete root user doc in Firestore and RTDB
+  try {
+    await deleteDoc(doc(db, 'users', userId));
+  } catch {}
+  try {
+    if (rtdb) {
+      await rtdbRemove(rtdbRef(rtdb, `users/${userId}`));
+    }
+  } catch {}
+
+  // 2. Clear user's localStorage entries
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.includes(userId) || k === 'glowai_active_user_id' || k === 'glowai_user_email')) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {}
+
+  // 3. Delete Firebase Auth account
+  await deleteUser(user);
+}
+
 // ----------------------------------------------------
 // 3. GlowShop Cart Storage in Database
 // ----------------------------------------------------
 export async function saveCartToDb(userId: string, cartItems: CartItem[]): Promise<void> {
   const LOCAL_CART_KEY = `glowai_cart_${userId}`;
-  localStorage.setItem(LOCAL_CART_KEY, JSON.stringify(cartItems));
+  safeLocalStorageSet(LOCAL_CART_KEY, JSON.stringify(cartItems));
 
   try {
     await ensureAuth();
@@ -734,7 +891,7 @@ export async function getCartFromDb(userId: string): Promise<CartItem[]> {
     const userDocRef = doc(db, 'users', userId);
     const snap = await getDoc(userDocRef);
     if (snap.exists() && Array.isArray(snap.data()?.cart)) {
-      localStorage.setItem(LOCAL_CART_KEY, JSON.stringify(snap.data().cart));
+      safeLocalStorageSet(LOCAL_CART_KEY, JSON.stringify(snap.data().cart));
       return snap.data().cart;
     }
 
@@ -743,7 +900,7 @@ export async function getCartFromDb(userId: string): Promise<CartItem[]> {
     if (subSnap.exists()) {
       const data = subSnap.data();
       if (Array.isArray(data.items)) {
-        localStorage.setItem(LOCAL_CART_KEY, JSON.stringify(data.items));
+        safeLocalStorageSet(LOCAL_CART_KEY, JSON.stringify(data.items));
         return data.items;
       }
     }
@@ -769,7 +926,7 @@ export async function saveOrderToDb(userId: string, order: Order): Promise<strin
   const existingLocal = localStorage.getItem(LOCAL_ORDERS_KEY);
   const localOrders: Order[] = existingLocal ? JSON.parse(existingLocal) : [];
   localOrders.unshift(completeOrder);
-  localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(localOrders));
+  safeLocalStorageSet(LOCAL_ORDERS_KEY, JSON.stringify(localOrders));
 
   try {
     await ensureAuth();
@@ -808,7 +965,7 @@ export async function getUserOrdersFromDb(userId: string): Promise<Order[]> {
     const userDocRef = doc(db, 'users', userId);
     const userSnap = await getDoc(userDocRef);
     if (userSnap.exists() && Array.isArray(userSnap.data()?.orders) && userSnap.data().orders.length > 0) {
-      localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(userSnap.data().orders));
+      safeLocalStorageSet(LOCAL_ORDERS_KEY, JSON.stringify(userSnap.data().orders));
       return userSnap.data().orders;
     }
 
@@ -835,7 +992,7 @@ export async function getUserOrdersFromDb(userId: string): Promise<Order[]> {
     });
 
     if (remoteOrders.length > 0) {
-      localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(remoteOrders));
+      safeLocalStorageSet(LOCAL_ORDERS_KEY, JSON.stringify(remoteOrders));
       return remoteOrders;
     }
   } catch (err) {
@@ -853,7 +1010,7 @@ export async function saveChatMessageToDb(userId: string, message: ChatMessage):
   const existingLocal = localStorage.getItem(LOCAL_CHAT_KEY);
   const localChat: ChatMessage[] = existingLocal ? JSON.parse(existingLocal) : [];
   localChat.push(message);
-  localStorage.setItem(LOCAL_CHAT_KEY, JSON.stringify(localChat));
+  safeLocalStorageSet(LOCAL_CHAT_KEY, JSON.stringify(localChat));
 
   try {
     await ensureAuth();
@@ -903,7 +1060,7 @@ export async function getChatMessagesFromDb(userId: string): Promise<ChatMessage
     if (userSnap.exists() && Array.isArray(userSnap.data()?.chatMessages) && userSnap.data().chatMessages.length > 0) {
       const msgs = userSnap.data().chatMessages as ChatMessage[];
       msgs.sort((a, b) => getMessageTimestamp(a) - getMessageTimestamp(b));
-      localStorage.setItem(LOCAL_CHAT_KEY, JSON.stringify(msgs));
+      safeLocalStorageSet(LOCAL_CHAT_KEY, JSON.stringify(msgs));
       return msgs;
     }
 
@@ -927,7 +1084,7 @@ export async function getChatMessagesFromDb(userId: string): Promise<ChatMessage
 
     if (remoteChat.length > 0) {
       remoteChat.sort((a, b) => getMessageTimestamp(a) - getMessageTimestamp(b));
-      localStorage.setItem(LOCAL_CHAT_KEY, JSON.stringify(remoteChat));
+      safeLocalStorageSet(LOCAL_CHAT_KEY, JSON.stringify(remoteChat));
       return remoteChat;
     }
   } catch (err) {
@@ -992,7 +1149,7 @@ export async function getUserConversations(userId: string): Promise<ChatConversa
     });
 
     if (remoteConvs.length > 0) {
-      localStorage.setItem(LOCAL_CONVS_KEY, JSON.stringify(remoteConvs));
+      safeLocalStorageSet(LOCAL_CONVS_KEY, JSON.stringify(remoteConvs));
       return remoteConvs;
     }
   } catch (err) {
@@ -1029,7 +1186,7 @@ export async function createConversation(
   const existingLocal = localStorage.getItem(LOCAL_CONVS_KEY);
   const convs: ChatConversation[] = existingLocal ? JSON.parse(existingLocal) : [];
   convs.unshift(newConv);
-  localStorage.setItem(LOCAL_CONVS_KEY, JSON.stringify(convs));
+  safeLocalStorageSet(LOCAL_CONVS_KEY, JSON.stringify(convs));
 
   // 2. Persist to Firestore
   try {
@@ -1071,7 +1228,7 @@ export async function saveConversationMessage(
     localMsgs.push(msgWithTime);
   }
   localMsgs.sort((a, b) => getMessageTimestamp(a) - getMessageTimestamp(b));
-  localStorage.setItem(LOCAL_MSGS_KEY, JSON.stringify(localMsgs));
+  safeLocalStorageSet(LOCAL_MSGS_KEY, JSON.stringify(localMsgs));
 
   // Update conversation in local list and promote to top (most recently active)
   const LOCAL_CONVS_KEY = `glowai_conversations_${userId}`;
@@ -1088,7 +1245,7 @@ export async function saveConversationMessage(
       };
       convs.splice(targetIdx, 1);
       convs.unshift(updatedConv);
-      localStorage.setItem(LOCAL_CONVS_KEY, JSON.stringify(convs));
+      safeLocalStorageSet(LOCAL_CONVS_KEY, JSON.stringify(convs));
     }
   }
 
@@ -1157,7 +1314,7 @@ export async function getConversationMessages(
 
     if (remoteMsgs.length > 0) {
       remoteMsgs.sort((a, b) => getMessageTimestamp(a) - getMessageTimestamp(b));
-      localStorage.setItem(LOCAL_MSGS_KEY, JSON.stringify(remoteMsgs));
+      safeLocalStorageSet(LOCAL_MSGS_KEY, JSON.stringify(remoteMsgs));
       return remoteMsgs;
     }
   } catch (err) {
@@ -1178,7 +1335,7 @@ export async function deleteConversation(userId: string, conversationId: string)
   if (existingConvsRaw) {
     const convs: ChatConversation[] = JSON.parse(existingConvsRaw);
     const updated = convs.filter(c => c.id !== conversationId);
-    localStorage.setItem(LOCAL_CONVS_KEY, JSON.stringify(updated));
+    safeLocalStorageSet(LOCAL_CONVS_KEY, JSON.stringify(updated));
   }
   localStorage.removeItem(`glowai_conv_messages_${userId}_${conversationId}`);
 
@@ -1214,7 +1371,7 @@ export async function updateConversationTitle(
     const target = convs.find(c => c.id === conversationId);
     if (target) {
       target.title = cleanTitle;
-      localStorage.setItem(LOCAL_CONVS_KEY, JSON.stringify(convs));
+      safeLocalStorageSet(LOCAL_CONVS_KEY, JSON.stringify(convs));
     }
   }
 

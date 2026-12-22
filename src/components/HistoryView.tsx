@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   History,
   Calendar,
@@ -8,7 +8,11 @@ import {
   Search,
   TrendingUp,
   ListFilter,
-  Sparkles
+  Sparkles,
+  Trash2,
+  GitCompareArrows,
+  ArrowUpRight,
+  ArrowDownRight
 } from 'lucide-react';
 import { SkinAnalysisResult, UserProfile } from '../types';
 import { SkinTrendsDashboard } from './SkinTrendsDashboard';
@@ -19,16 +23,45 @@ interface HistoryViewProps {
   userProfile: UserProfile;
   onSelectReport: (report: SkinAnalysisResult) => void;
   onNewScanClick: () => void;
+  onDeleteScan?: (scanId: string) => Promise<void>;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   history,
   userProfile,
   onSelectReport,
-  onNewScanClick
+  onNewScanClick,
+  onDeleteScan
 }) => {
-  const [activeSubView, setActiveSubView] = useState<'trends' | 'logs'>('trends');
+  const [activeSubView, setActiveSubView] = useState<'trends' | 'logs' | 'compare'>('trends');
   const [searchTerm, setSearchTerm] = useState('');
+  const [compareLeftId, setCompareLeftId] = useState<string>(() => history[1]?.id || history[0]?.id || '');
+  const [compareRightId, setCompareRightId] = useState<string>(() => history[0]?.id || '');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (history.length > 0) {
+      if (!history.some((h) => h.id === compareRightId)) {
+        setCompareRightId(history[0].id);
+      }
+      if (!history.some((h) => h.id === compareLeftId)) {
+        setCompareLeftId(history[1]?.id || history[0].id);
+      }
+    }
+  }, [history, compareLeftId, compareRightId]);
+
+  const handleConfirmDelete = async (e: React.MouseEvent, scanId: string) => {
+    e.stopPropagation();
+    if (!onDeleteScan) return;
+    setDeletingId(scanId);
+    try {
+      await onDeleteScan(scanId);
+      setConfirmDeleteId(null);
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const filteredHistory = history.filter((item) => {
     const term = searchTerm.toLowerCase();
@@ -113,6 +146,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               {history.length}
             </span>
           </button>
+
+          {history.length >= 2 && (
+            <button
+              type="button"
+              id="tab-subview-compare"
+              onClick={() => setActiveSubView('compare')}
+              className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                activeSubView === 'compare'
+                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 font-black shadow-md'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <GitCompareArrows className="w-3.5 h-3.5" />
+              <span>Compare Scans</span>
+            </button>
+          )}
         </div>
 
         {activeSubView === 'logs' && history.length > 0 && (
@@ -137,6 +186,139 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           onSelectReport={onSelectReport}
           onNewScanClick={onNewScanClick}
         />
+      ) : activeSubView === 'compare' && history.length >= 2 ? (
+        (() => {
+          const leftScan = history.find((h) => h.id === compareLeftId) || history[1] || history[0];
+          const rightScan = history.find((h) => h.id === compareRightId) || history[0];
+          const leftScore = typeof leftScan.overallScore === 'number' ? leftScan.overallScore : 75;
+          const rightScore = typeof rightScan.overallScore === 'number' ? rightScan.overallScore : 75;
+          const scoreDelta = rightScore - leftScore;
+          const pimpleDelta = (rightScan.pimpleCount ?? 0) - (leftScan.pimpleCount ?? 0);
+
+          return (
+            <div className="glass-card-luxury border border-slate-800 rounded-3xl p-6 space-y-6">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                <div>
+                  <h2 className="text-lg font-black text-white flex items-center gap-2">
+                    <GitCompareArrows className="w-5 h-5 text-cyan-400" />
+                    <span>Previous vs. Current Report Comparison</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Compare two saved scans for {userProfile.name} to track changes in clarity, oiliness, and score.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Baseline / Previous</label>
+                    <select
+                      value={leftScan.id}
+                      onChange={(e) => setCompareLeftId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-teal-500"
+                    >
+                      {history.map((item, i) => (
+                        <option key={item.id || i} value={item.id}>
+                          {new Date(item.date).toLocaleDateString()} — Score {item.overallScore ?? 75} ({item.skinType})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-teal-400 mb-1">Current / Target</label>
+                    <select
+                      value={rightScan.id}
+                      onChange={(e) => setCompareRightId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-teal-500/40 text-xs text-slate-100 focus:outline-none focus:border-teal-400"
+                    >
+                      {history.map((item, i) => (
+                        <option key={item.id || i} value={item.id}>
+                          {new Date(item.date).toLocaleDateString()} — Score {item.overallScore ?? 75} ({item.skinType})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Overall Skin Score</span>
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-sm text-slate-400 font-mono">{leftScore} → <strong className="text-white text-xl">{rightScore}</strong></span>
+                    <span className={`inline-flex items-center gap-0.5 text-xs font-bold px-2 py-0.5 rounded-full ${
+                      scoreDelta > 0
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : scoreDelta < 0
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}>
+                      {scoreDelta > 0 ? <ArrowUpRight className="w-3.5 h-3.5" /> : scoreDelta < 0 ? <ArrowDownRight className="w-3.5 h-3.5" /> : null}
+                      <span>{scoreDelta > 0 ? `+${scoreDelta}` : scoreDelta}</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Active Blemishes</span>
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-sm text-slate-400 font-mono">{leftScan.pimpleCount ?? 0} → <strong className="text-white text-xl">{rightScan.pimpleCount ?? 0}</strong></span>
+                    <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                      pimpleDelta < 0
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : pimpleDelta > 0
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}>
+                      {pimpleDelta > 0 ? `+${pimpleDelta}` : pimpleDelta}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Detected Skin Type & Sebum</span>
+                  <div className="text-xs text-slate-200 space-y-1">
+                    <div>Previous: <strong className="text-slate-300">{leftScan.skinType}</strong> ({leftScan.oilinessLevel || 'Balanced'})</div>
+                    <div>Current: <strong className="text-teal-300">{rightScan.skinType}</strong> ({rightScan.oilinessLevel || 'Balanced'})</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[
+                  { label: 'Previous Scan Summary', scan: leftScan },
+                  { label: 'Current Scan Summary', scan: rightScan }
+                ].map(({ label, scan }, index) => (
+                  <div key={index} className="p-5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-teal-400">{label}</span>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {new Date(scan.date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                      </span>
+                    </div>
+                    <p className="text-sm font-bold text-white">{scan.skinCondition}</p>
+                    <p className="text-xs text-slate-400 leading-relaxed">{scan.summaryText}</p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <span className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-300">
+                        Confidence: <strong className="text-teal-300">{scan.confidence}%</strong>
+                      </span>
+                      <span className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-300">
+                        Regions: <strong>{scan.acneRegions?.length ? scan.acneRegions.join(', ') : 'Clear'}</strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectReport(scan)}
+                      className="text-xs font-bold text-teal-300 hover:text-teal-200 inline-flex items-center gap-1 pt-1"
+                    >
+                      <span>Open Full Report</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()
       ) : (
         /* Timeline List of Scan Records */
         <div className="space-y-4">
@@ -209,9 +391,49 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 self-end md:self-center px-4 py-2 rounded-xl bg-teal-500/10 border border-teal-500/25 group-hover:bg-teal-500 group-hover:text-slate-950 text-xs font-bold text-teal-300 transition-all shrink-0">
-                    <span>VIEW REPORT</span>
-                    <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                  <div className="flex items-center gap-2 self-end md:self-center shrink-0">
+                    {onDeleteScan && (
+                      confirmDeleteId === item.id ? (
+                        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            disabled={deletingId === item.id}
+                            onClick={(e) => handleConfirmDelete(e, item.id)}
+                            className="px-2.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-slate-950 text-[11px] font-black transition-all disabled:opacity-50"
+                          >
+                            {deletingId === item.id ? 'Deleting...' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteId(null);
+                            }}
+                            className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold transition-all"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId(item.id);
+                          }}
+                          className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-rose-500/40 hover:bg-rose-500/10 text-slate-400 hover:text-rose-300 transition-all"
+                          title="Delete this scan record"
+                          aria-label="Delete scan record"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )
+                    )}
+
+                    <div className="flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-500/10 border border-teal-500/25 group-hover:bg-teal-500 group-hover:text-slate-950 text-xs font-bold text-teal-300 transition-all">
+                      <span>VIEW REPORT</span>
+                      <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                    </div>
                   </div>
                 </motion.div>
               );

@@ -27,7 +27,7 @@ import {
 import { User } from 'firebase/auth';
 
 interface AuthPageProps {
-  onAuthSuccess: (user: User) => void;
+  onAuthSuccess: (user: User, isNewUser?: boolean) => void;
   initialMode?: 'login' | 'signup';
   onGuestContinue?: () => void;
 }
@@ -112,8 +112,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
       setSuccessMessage(`Welcome back, ${displayName}! 👋\nYou're logged in with your registered account.`);
       setTimeout(() => {
-        onAuthSuccess(user);
-      }, 1100);
+        onAuthSuccess(user, false);
+      }, 900);
     } catch (err: any) {
       console.error('Login error:', err);
       setErrorMessage(formatAuthError(err));
@@ -144,12 +144,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setErrorMessage('Please enter a valid email address.');
       return;
     }
-    if (!cleanPhone) {
-      setErrorMessage('Please enter your phone number.');
-      return;
-    }
-    if (!age || isNaN(age) || age < 1 || age > 120) {
-      setErrorMessage('Please enter a valid age (between 1 and 120).');
+    if (age !== undefined && (isNaN(age) || age < 10 || age > 120)) {
+      setErrorMessage('Please enter a valid age (between 10 and 120).');
       return;
     }
     if (!password) {
@@ -176,13 +172,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         cleanEmail, 
         password, 
         cleanName, 
-        cleanPhone, 
-        age
+        cleanPhone || undefined, 
+        age || 22
       );
-      setSuccessMessage(`Account created successfully! Welcome to GlowAI, ${cleanName} ✨`);
+      setSuccessMessage(`Account created successfully! Let's personalize your 5-question skin profile, ${cleanName} ✨`);
       setTimeout(() => {
-        onAuthSuccess(user);
-      }, 1100);
+        onAuthSuccess(user, true);
+      }, 900);
     } catch (err: any) {
       console.error('Signup error:', err);
       setErrorMessage(formatAuthError(err));
@@ -567,25 +563,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   <div>
                     <label className="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5 text-teal-400" />
-                      <span>Phone Number</span>
+                      <span>Phone (Optional)</span>
                     </label>
                     <input
                       type="tel"
-                      required
                       value={phoneNumber}
                       onChange={(e) => setPhoneNumber(e.target.value)}
-                      placeholder="+1 (555) 000-0000"
+                      placeholder="+91 98765 43210"
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500 text-sm font-medium transition-all"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-teal-400" />
-                      <span>Age</span>
+                      <span>Age (Optional)</span>
                     </label>
                     <input
                       type="number"
-                      required
                       min="10"
                       max="120"
                       value={age || ''}

@@ -39,7 +39,8 @@ import {
   History,
   Heart,
   ShieldCheck,
-  Zap
+  Zap,
+  ArrowLeft
 } from 'lucide-react';
 import { ChatMessage, SkinAnalysisResult, UserProfile, ChatConversation, VideoGenerationConfig } from '../types';
 import { askSkincareChatbot } from '../services/geminiService';
@@ -61,6 +62,7 @@ interface SkincareChatbotProps {
   analysisHistory: SkinAnalysisResult[];
   userProfile: UserProfile;
   onNavigateTab?: (tab: string) => void;
+  onBack?: () => void;
   onOpenShop?: () => void;
   onStartScan?: () => void;
   onOpenProfile?: () => void;
@@ -265,6 +267,7 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
   analysisHistory,
   userProfile,
   onNavigateTab,
+  onBack,
   onOpenShop,
   onStartScan,
   onOpenProfile
@@ -301,6 +304,7 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
   const [isGeneratingVideo, setIsGeneratingVideo] = useState<boolean>(false);
 
   const activeSpeakIdRef = useRef<string | null>(null);
+  const isSendingRef = useRef<boolean>(false);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<any>(null);
   const speechIntervalRef = useRef<any>(null);
@@ -976,8 +980,13 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
     const promptText = (questionOverride || inputQuestion).trim();
     const currentAttachedImage = attachedImage;
 
-    if (!promptText && !currentAttachedImage) return;
-    if (isThinking) return;
+    if (!promptText && !currentAttachedImage) {
+      setSpeechNotice('Please enter a question for GlowBot first! 😊');
+      setTimeout(() => setSpeechNotice(null), 3000);
+      return;
+    }
+    if (isThinking || isSendingRef.current) return;
+    isSendingRef.current = true;
 
     if (isListening) stopListening();
     stopSpeaking();
@@ -1107,11 +1116,11 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
     } catch (err: any) {
       console.error('Chat error:', err);
 
-      let fallbackText = 'Sorry bro, I had trouble processing that request. Please try asking again! ✨';
+      let fallbackText = "Sorry! I'm having a little connection problem right now. Please try again in a moment. 😊";
       if (selectedLanguage.langKey === 'kannada') {
-        fallbackText = 'ಕ್ಷಮಿಸಿ, ಮಾಹಿತಿಯನ್ನು ಪ್ರಕ್ರಿಯೆಗೊಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ.';
+        fallbackText = 'ಕ್ಷಮಿಸಿ! ಸದ್ಯಕ್ಕೆ ಸಂಪರ್ಕದಲ್ಲಿ ಸಣ್ಣ ಸಮಸ್ಯೆ ಇದೆ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ. 😊';
       } else if (selectedLanguage.langKey === 'hindi') {
-        fallbackText = 'क्षमा करें, प्रतिक्रिया संसाधित करने में असमर्थ। कृपया पुनः प्रयास करें।';
+        fallbackText = 'माफ़ कीजिए! अभी मुझे कनेक्शन में थोड़ी दिक्कत हो रही है। कृपया थोड़ी देर बाद फिर से कोशिश करें। 😊';
       }
 
       const errorMsg: ChatMessage = {
@@ -1127,6 +1136,7 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
       setMessages((prev) => [...prev, errorMsg]);
       saveConversationMessage(userProfile.userId, convId, errorMsg).catch(console.warn);
     } finally {
+      isSendingRef.current = false;
       setIsThinking(false);
     }
   };
@@ -1323,6 +1333,19 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
         {/* Top Header Bar */}
         <div className="px-3 sm:px-5 py-3.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2.5 backdrop-blur-xl shrink-0 z-20">
           <div className="flex items-center gap-2.5 min-w-0">
+            {onBack && (
+              <button
+                type="button"
+                id="glowbot-back-button"
+                onClick={onBack}
+                title="Back to previous page"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/80 text-xs font-bold transition-all shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-teal-400" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
+            )}
+
             {!isSidebarOpen && (
               <button
                 onClick={() => setIsSidebarOpen(true)}
@@ -1501,13 +1524,17 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
                       </div>
                     )}
 
-                    {/* Render message with clean formatting (no raw # headers) */}
+                    {/* Render message with clean formatting (no raw # headers, HTML escaped) */}
                     <div className="whitespace-pre-wrap font-sans space-y-1.5">
                       {msg.text
                         .replace(/^#{1,6}\s+/gm, '') // Cleanly strip raw markdown # headers
                         .split('\n\n')
                         .map((paragraph, pIdx) => {
-                          const formattedText = paragraph
+                          const escaped = paragraph
+                            .replace(/&/g, '&amp;')
+                            .replace(/</g, '&lt;')
+                            .replace(/>/g, '&gt;');
+                          const formattedText = escaped
                             .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
                             .replace(/^\*\s+/gm, '• ');
                           return (
@@ -1940,7 +1967,7 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
             {/* Submit Send Button */}
             <button
               type="submit"
-              disabled={isThinking || (!inputQuestion.trim() && !attachedImage)}
+              disabled={isThinking}
               className="px-5 py-3.5 rounded-2xl bg-gradient-to-r from-teal-400 to-emerald-400 hover:from-teal-300 hover:to-emerald-300 text-slate-950 font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-teal-500/20 transition-all disabled:opacity-40"
             >
               <Send className="w-4 h-4" />
@@ -1999,7 +2026,7 @@ export const SkincareChatbot: React.FC<SkincareChatbotProps> = ({
                     </div>
                     <div className="text-right">
                       <p className="text-[10px] text-slate-400 uppercase font-medium">Confidence</p>
-                      <p className="text-xs font-mono font-bold text-emerald-400">96.4% AI Match</p>
+                      <p className="text-xs font-mono font-bold text-emerald-400">{currentAnalysis.confidence ?? 90}% AI Match</p>
                     </div>
                   </div>
 

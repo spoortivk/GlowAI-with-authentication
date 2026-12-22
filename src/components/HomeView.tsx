@@ -23,7 +23,7 @@ import {
   Apple,
   Award
 } from 'lucide-react';
-import { UserProfile } from '../types';
+import { UserProfile, SkinAnalysisResult } from '../types';
 import { FloatingFaceHero } from './FloatingFaceHero';
 
 interface HomeViewProps {
@@ -34,7 +34,9 @@ interface HomeViewProps {
   onOpenHistory: () => void;
   onOpenEngine: () => void;
   isAuthenticated: boolean;
-  onLoginClick: () => void;
+  onLoginClick?: () => void;
+  onOpenAuth?: () => void;
+  latestScan?: SkinAnalysisResult | null;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -45,7 +47,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenHistory,
   onOpenEngine,
   isAuthenticated,
-  onLoginClick
+  onLoginClick,
+  onOpenAuth
 }) => {
   const steps = [
     {
@@ -112,7 +115,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onStartAnalysis={onStartAnalysis}
         onAskGlowbot={onAskGlowbot}
         isAuthenticated={isAuthenticated}
-        onLoginClick={onLoginClick}
+        onLoginClick={onLoginClick || onOpenAuth}
+        userName={userProfile?.name}
       />
 
       {/* ========================================================

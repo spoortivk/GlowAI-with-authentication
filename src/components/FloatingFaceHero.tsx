@@ -8,6 +8,7 @@ interface FloatingFaceHeroProps {
   onAskGlowbot: () => void;
   isAuthenticated?: boolean;
   onLoginClick?: () => void;
+  userName?: string;
 }
 
 interface CardConfigItem {
@@ -129,7 +130,8 @@ export const FloatingFaceHero: React.FC<FloatingFaceHeroProps> = ({
   onStartAnalysis,
   onAskGlowbot,
   isAuthenticated,
-  onLoginClick
+  onLoginClick,
+  userName
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isReducedMotion, setIsReducedMotion] = useState(false);
@@ -337,7 +339,11 @@ export const FloatingFaceHero: React.FC<FloatingFaceHeroProps> = ({
           className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-teal-500/10 border border-teal-500/30 text-teal-300 text-xs font-black uppercase tracking-widest shadow-lg shadow-teal-500/10 backdrop-blur-md"
         >
           <Sparkles className="w-3.5 h-3.5 text-teal-400 animate-spin" />
-          <span>AI-Powered Skin Intelligence Platform</span>
+          <span>
+            {isAuthenticated && userName && userName !== 'User'
+              ? `Welcome back, ${userName} • AI Skin Intelligence`
+              : 'AI-Powered Skin Intelligence Platform'}
+          </span>
         </motion.div>
 
         {/* Brand Master Title: GLOWAI */}

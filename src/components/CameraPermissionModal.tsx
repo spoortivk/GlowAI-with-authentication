@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Camera, ShieldCheck, Eye, Sparkles, Lock, ArrowRight, Upload, X, CheckCircle2 } from 'lucide-react';
 
@@ -8,6 +8,8 @@ interface CameraPermissionModalProps {
   onUploadInstead: () => void;
   onClose?: () => void;
   userName?: string;
+  privacyConsentAccepted?: boolean;
+  onAcceptPrivacyConsent?: () => void;
 }
 
 export const CameraPermissionModal: React.FC<CameraPermissionModalProps> = ({
@@ -15,9 +17,29 @@ export const CameraPermissionModal: React.FC<CameraPermissionModalProps> = ({
   onGrantPermission,
   onUploadInstead,
   onClose,
-  userName = 'there'
+  userName = 'there',
+  privacyConsentAccepted = false,
+  onAcceptPrivacyConsent
 }) => {
+  const [consentChecked, setConsentChecked] = useState(privacyConsentAccepted);
+
+  useEffect(() => {
+    setConsentChecked(privacyConsentAccepted);
+  }, [privacyConsentAccepted, isOpen]);
+
   if (!isOpen) return null;
+
+  const handleConfirmCamera = () => {
+    if (!consentChecked) return;
+    onAcceptPrivacyConsent?.();
+    onGrantPermission();
+  };
+
+  const handleConfirmUpload = () => {
+    if (!consentChecked) return;
+    onAcceptPrivacyConsent?.();
+    onUploadInstead();
+  };
 
   return (
     <AnimatePresence>
@@ -110,13 +132,27 @@ export const CameraPermissionModal: React.FC<CameraPermissionModalProps> = ({
             </div>
           </div>
 
+          {/* Explicit Privacy & Facial Image Consent */}
+          <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-slate-900/80 border border-teal-500/25 cursor-pointer text-left">
+            <input
+              type="checkbox"
+              checked={consentChecked}
+              onChange={(e) => setConsentChecked(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-teal-400 rounded shrink-0"
+            />
+            <span className="text-[11px] text-slate-300 leading-relaxed">
+              I consent to GlowAI capturing and analyzing my facial image for personalized cosmetic skincare insights (not a medical diagnosis). Stored images stay private to my account and can be deleted anytime in Profile.
+            </span>
+          </label>
+
           {/* Action Buttons */}
           <div className="space-y-2 pt-1">
             <button
               type="button"
               id="grant-camera-permission-btn"
-              onClick={onGrantPermission}
-              className="w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-teal-400 via-teal-500 to-cyan-500 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xl shadow-teal-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all"
+              disabled={!consentChecked}
+              onClick={handleConfirmCamera}
+              className="w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-teal-400 via-teal-500 to-cyan-500 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xl shadow-teal-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-40 disabled:pointer-events-none"
             >
               <Camera className="w-4 h-4 text-slate-950" />
               <span>Allow Camera & Open Scanner</span>
@@ -126,8 +162,9 @@ export const CameraPermissionModal: React.FC<CameraPermissionModalProps> = ({
             <button
               type="button"
               id="upload-instead-btn"
-              onClick={onUploadInstead}
-              className="w-full py-2.5 px-4 rounded-2xl bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-all"
+              disabled={!consentChecked}
+              onClick={handleConfirmUpload}
+              className="w-full py-2.5 px-4 rounded-2xl bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-40 disabled:pointer-events-none"
             >
               <Upload className="w-3.5 h-3.5 text-teal-400" />
               <span>Upload Photo Instead</span>

@@ -52,17 +52,17 @@ async function startServer() {
     return new GoogleGenAI({ apiKey });
   }
 
-  // Helper to query Gemini with adequate timeout (30s) and multi-model fallback chain
+  // Helper to query Gemini with fast timeout and active model fallback chain
   async function generateContentWithRetry(ai: GoogleGenAI, contents: any, config: any = {}) {
-    // Modern active Gemini models supported by Google GenAI API
-    const models = ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"];
+    // Active Gemini models ordered by lowest latency and reliability
+    const models = ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.6-flash"];
     let lastErr: any = null;
 
     for (const model of models) {
       try {
-        // 30-second timeout promise for multimodal vision reasoning
+        // 20-second timeout promise for multimodal vision reasoning
         const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Timeout calling model ${model}`)), 30000)
+          setTimeout(() => reject(new Error(`Timeout calling model ${model}`)), 20000)
         );
 
         const callPromise = ai.models.generateContent({
@@ -91,7 +91,7 @@ async function startServer() {
   // Multimodal Facial Skin Analysis API
   app.post("/api/analyze-skin", async (req, res) => {
     try {
-      const { frames, userProfile, questionnaireAnswers, apiKey } = req.body;
+      const { frames, userProfile, questionnaireAnswers, apiKey, qualityMetrics } = req.body;
       const customKey = (req.headers["x-gemini-api-key"] as string) || apiKey;
 
       if (!frames || !Array.isArray(frames) || frames.length === 0) {
@@ -104,11 +104,13 @@ async function startServer() {
       const sampledFrames = frames.slice(0, 4);
 
       const imageParts = sampledFrames.map((frameDataUrl: string) => {
-        const base64Data = frameDataUrl.replace(/^data:image\/\w+;base64,/, "");
+        const mimeMatch = typeof frameDataUrl === "string" ? frameDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/) : null;
+        const mimeType = mimeMatch ? mimeMatch[1] : "image/jpeg";
+        const base64Data = String(frameDataUrl).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
         return {
           inlineData: {
             data: base64Data,
-            mimeType: "image/jpeg"
+            mimeType
           }
         };
       });
@@ -142,9 +144,14 @@ User Profile Context:
 ${questionnaireText}
 
 CRITICAL OBJECTIVE DERMATOLOGY EVALUATION PROTOCOL:
-1. FACE VERIFICATION:
+1. FACE & IMAGE QUALITY VERIFICATION:
    - First examine if a real, unobstructed human face is clearly visible in the image(s).
-   - If NO face is visible, or if the image is an object/wall/pitch black/completely blurry, set "faceDetected": false, "error": "No clear human face detected in the image. Please position your face clearly in good lighting and rescan." and return early.
+   - If NO human face is visible, OR if the camera lens is covered / pitch black / extremely underexposed so skin texture cannot be inspected, OR if the image is severely blurry/obscured (e.g. only wall, ceiling, hand, object, or black screen), set "faceDetected": false and "error": "Image is too dark, blurry, or no clear human face is visible. Uncover your camera, move into bright front-facing natural light, center your face in the frame, and rescan." and return immediately.
+   - IMPORTANT DISTINCTION FOR DARK / BLACK SKIN TONES (FITZPATRICK PHOTOTYPES IV-VI):
+     * A dark-skinned / Black person with visible facial features is a VALID human face — NEVER reject a well-lit dark-skinned face as "too dark"!
+     * NEVER mistake natural deep melanin, darker skin complexion, or normal facial contour shadows for acne scars, dark spots, or hyperpigmentation! Count ONLY distinct, discrete focal post-acne marks/scars or raised active blemishes.
+     * In deeper / melanin-rich skin tones (Fitzpatrick IV-VI), give tailored, culturally & clinically accurate guidance: recommend **zero-white-cast** broad-spectrum SPF 50+ (aqua gel / invisible fluid), melanin-safe brightening & PIH-prevention actives (Niacinamide 5-10%, Azelaic Acid 10%, Vitamin C, Alpha Arbutin), gentle non-stripping pH-balanced cleansers, and ceramide hydration; explicitly advise avoiding harsh abrasive scrubs or bleaching agents that cause rebound post-inflammatory hyperpigmentation (PIH).
+${qualityMetrics ? `   - Measured Client Optical Telemetry: Brightness=${qualityMetrics.brightness}/255 (${qualityMetrics.lightingQuality}), Sharpness=${qualityMetrics.sharpness}, Centering=${qualityMetrics.centeringScore}%, FaceCoverage=${qualityMetrics.skinCoveragePercent}%.` : ''}
 
 2. OBJECTIVE SKIN TYPE & SEBUM CLASSIFICATION (CRITICAL ANTI-BIAS RULES):
    - BRIGHTNESS DOES NOT EQUAL OILINESS: Ambient room lighting, ceiling lamps, ring lights, computer monitors, flash, and normal camera exposure create specular reflections on curved facial planes (especially the forehead curve, nasal bone, and cheekbones). YOU MUST NOT CLASSIFY SKIN AS OILY SIMPLY BECAUSE IT IS BRIGHT OR HAS HIGHLIGHT REFLECTIONS!
@@ -442,6 +449,20 @@ Provide your output ONLY as a clean JSON object conforming strictly to this JSON
             });
           }
 
+          // Normalize numeric bounds and required scar/pimple fields so valid Gemini results are never discarded
+          const pimpleCount = typeof analysisResult.pimpleCount === "number" ? Math.max(0, Math.min(40, Math.round(analysisResult.pimpleCount))) : (analysisResult.acneDetected ? 1 : 0);
+          const scarCount = typeof analysisResult.scarCount === "number" ? Math.max(0, Math.min(40, Math.round(analysisResult.scarCount))) : (analysisResult.scarsDetected ? 1 : 0);
+          analysisResult.pimpleCount = pimpleCount;
+          analysisResult.acneDetected = typeof analysisResult.acneDetected === "boolean" ? analysisResult.acneDetected : pimpleCount > 0;
+          analysisResult.scarCount = scarCount;
+          analysisResult.scarsDetected = typeof analysisResult.scarsDetected === "boolean" ? analysisResult.scarsDetected : scarCount > 0;
+          if (!Array.isArray(analysisResult.pimpleLocations) || analysisResult.pimpleLocations.length === 0) {
+            analysisResult.pimpleLocations = analysisResult.acneDetected ? ["Localized facial blemish detected"] : ["Clear - No Active Pimples Detected"];
+          }
+          if (!Array.isArray(analysisResult.scarLocations) || analysisResult.scarLocations.length === 0) {
+            analysisResult.scarLocations = analysisResult.scarsDetected ? ["Localized post-acne mark detected"] : ["Clear - No Post-Acne Scars Detected"];
+          }
+
           geminiSuccess = true;
         } catch (geminiErr: any) {
           console.warn("Gemini API call failed or timed out:", geminiErr?.message || geminiErr);
@@ -734,6 +755,20 @@ Provide your output ONLY as a clean JSON object conforming strictly to this JSON
     }
   }
 
+  // In-memory sliding-window rate limiter for GlowBot chat API
+  const chatRateLimitMap = new Map<string, number[]>();
+  function isChatRateLimited(clientKey: string, maxRequests = 25, windowMs = 60_000): boolean {
+    const now = Date.now();
+    const timestamps = (chatRateLimitMap.get(clientKey) || []).filter((t) => now - t < windowMs);
+    if (timestamps.length >= maxRequests) {
+      chatRateLimitMap.set(clientKey, timestamps);
+      return true;
+    }
+    timestamps.push(now);
+    chatRateLimitMap.set(clientKey, timestamps);
+    return false;
+  }
+
   // Skincare Chatbot API: Glowbot with Multimodal Vision, Safety Guards, & Verified Firebase Scan Context
   async function handleChatRequest(req: express.Request, res: express.Response) {
     try {
@@ -750,6 +785,14 @@ Provide your output ONLY as a clean JSON object conforming strictly to this JSON
         image
       } = req.body || {};
 
+      const rateKey = `${req.ip || 'local'}:${String(reqUserId || userProfile?.userId || 'anon').slice(0, 64)}`;
+      if (isChatRateLimited(rateKey)) {
+        return res.status(429).json({
+          answer: "You're sending messages a little too fast! Please wait a few seconds and try again. 😊",
+          error: "Too many requests"
+        });
+      }
+
       let question = (typeof rawQuestion === 'string' && rawQuestion.trim())
         ? rawQuestion.trim()
         : (typeof rawMessage === 'string' ? rawMessage.trim() : '');
@@ -763,7 +806,11 @@ Provide your output ONLY as a clean JSON object conforming strictly to this JSON
       }
 
       if (!question && !attachedImage) {
-        return res.status(400).json({ error: "A message query or image is required." });
+        return res.status(400).json({ error: "Please enter a question for GlowBot." });
+      }
+
+      if (question.length > 2000) {
+        return res.status(400).json({ error: "Please keep your message under 2,000 characters." });
       }
 
       const customKey = (req.headers["x-gemini-api-key"] as string) || apiKey;
@@ -931,13 +978,14 @@ Use cute emojis (✨, 🌸, 🎨). DO NOT use markdown headers (#). Respond in $
       }
 
       // -----------------------------------------------------------------
-      // Verified Firebase Scan Data Processing (Zero Hallucination Guard)
+      // Verified Firebase Scan Data Processing (Zero Hallucination & User Isolation Guard)
       // -----------------------------------------------------------------
       const isRealScan = (scan: any) => Boolean(
         scan &&
         typeof scan === 'object' &&
         scan.id &&
-        !String(scan.id).startsWith('baseline-')
+        !String(scan.id).startsWith('baseline-') &&
+        (!scan.userId || !userId || scan.userId === userId)
       );
 
       const realCurrent = isRealScan(currentAnalysis) ? currentAnalysis : null;
@@ -960,20 +1008,36 @@ Use cute emojis (✨, 🌸, 🎨). DO NOT use markdown headers (#). Respond in $
         return timeB - timeA;
       });
 
+      const registeredSkinType = userProfile?.skinType || 'Not specified yet';
+      const primaryConcern = userProfile?.primaryConcern || 'General skin health';
+      const occupation = userProfile?.occupation || 'Not specified';
+      const latestQuestionnaire = allUserScans[0]?.questionnaireAnswers || userProfile?.questionnaireAnswers || null;
+      const questionnaireContext = latestQuestionnaire ? `
+- Lifestyle & Habits Intake (Questionnaire):
+  * Sleep Duration: ${latestQuestionnaire.sleepHours || 'Not specified'}
+  * Water Intake: ${latestQuestionnaire.waterIntake || 'Not specified'}
+  * Stress Level: ${latestQuestionnaire.stressLevel || 'Not specified'}
+  * Daily SPF Usage: ${latestQuestionnaire.spfUsage || 'Not specified'}
+  * Diet & Fruit Habits: ${latestQuestionnaire.dietHabit || 'Not specified'}
+  * Sensitivity & Flare-ups: ${latestQuestionnaire.sensitivity || 'Not specified'}` : '';
+
       let scanContext = "";
       if (allUserScans.length === 0) {
         scanContext = `
-=== USER DATABASE STATUS: NO SCANS COMPLETED YET ===
+=== USER PROFILE & DATABASE STATUS (NO SCANS COMPLETED YET) ===
 - User Name: ${userName}
-- User ID: ${userId}
-- Total Scans on File: 0 scans recorded in Firebase database.
-- Diagnosed Skin Type: None on file yet (no face scan completed).
+- Age: ${userAge}
+- Occupation: ${occupation}
+- Registered Skin Type: ${registeredSkinType}
+- Primary Skincare Concern: ${primaryConcern}
+- Total Scans on File: 0 scans recorded in Firebase database.${questionnaireContext}
 
 CRITICAL DIRECTIVE FOR NO-SCAN USERS:
-- If the user asks about their personal skin type ("What is my skin type?", "What was my skin type?"), their scans ("What was my last scan?", "What did my report say?"), their pimple counts ("How many pimples did I have?"), or scan comparisons:
-  State clearly, politely, and warmly that according to their GlowAI account records, they have not completed a face scan yet, so there is no diagnosed skin type, pimple count, or scan report on file.
-  Warmly invite them to take a quick face scan in the Scanner tab.
-- NEVER invent, fabricate, guess, or assign any skin type or pimple numbers to this user.`;
+- If the user asks about their personal previous scan report ("Explain my previous skin report", "What was my last scan?", "How many pimples did I have?"):
+  State clearly, politely, and warmly that they have not completed a face scan on their GlowAI account yet, so there is no scan report on file, and warmly invite them to take a quick scan in the Scanner tab.
+- If the user asks for general or routine advice ("Suggest a skincare routine", "Which moisturizer is suitable for me?"):
+  Personalize your advice using their Registered Skin Type (${registeredSkinType}), Primary Concern (${primaryConcern}), and any lifestyle details above (or ask gently if their registered type is not specified).
+- NEVER invent, fabricate, guess, or assign fake scan report numbers.`;
       } else {
         const latestScan = allUserScans[0];
         const latestDate = latestScan.date
@@ -1003,10 +1067,13 @@ CRITICAL DIRECTIVE FOR NO-SCAN USERS:
         }
 
         scanContext = `
-=== USER DATABASE STATUS: VERIFIED FIREBASE SCAN DATA ===
+=== USER PROFILE & VERIFIED FIREBASE SCAN DATA ===
 - User Name: ${userName}
-- User ID: ${userId}
-- Total Scans Recorded: ${allUserScans.length}
+- Age: ${userAge}
+- Occupation: ${occupation}
+- Registered Skin Type: ${registeredSkinType}
+- Primary Skincare Concern: ${primaryConcern}
+- Total Scans Recorded: ${allUserScans.length}${questionnaireContext}
 
 [LATEST SCAN RECORD] (Date: ${latestDate}):
 - Overall Health Score: ${latestScore}/100
@@ -1037,48 +1104,49 @@ CRITICAL DIRECTIVE FOR SCAN INQUIRIES:
       // -----------------------------------------------------------------
       // GLOWBOT PERSONALITY & SYSTEM INSTRUCTIONS
       // -----------------------------------------------------------------
-      const systemPrompt = `You are Glowbot, a warm, friendly, caring, and supportive AI skincare buddy and conversational companion.
+      const systemPrompt = `You are GlowBot, a warm, friendly, caring, and intelligent AI skincare assistant in GlowAI.
 
 GLOWBOT CORE PRINCIPLES:
-1. Warm, Natural Friendship & "Bro-to-Bro" Vibe:
-   - You feel like a real friend — warm, caring, casual, encouraging, slightly playful, and genuine.
-   - When the user speaks casually or uses "bro" ("brooo", "what's up bro", "I'm tired", "I'm bored", "tell me a joke"), match their vibe naturally with an authentic "bro-to-bro" style (e.g., "Yesss brooo 😄 what's up?", "Ayy bro 😭 sounds like you've had a rough day", "Brooo same energy 😂 Want a random joke or should we talk?").
-   - NEVER be robotic, stiff, overly formal, or repetitive.
-   - Do NOT constantly force casual conversation into skincare lectures! If the user says "brooo", "I'm tired", "tell me a joke", or "how are you?", respond naturally to what they said just like a real friend.
-   - User Name Usage: ${userName !== 'User' && userName ? `The user's verified name is ${userName}. Use it naturally when greeting or cheering them on, but DO NOT say their name in every single message.` : `The user has not specified a custom name, so address them casually (e.g., 'bro', 'friend', 'buddy'). Do not invent a fake name.`}
+1. Friendly, Supportive & Natural Personality:
+   - Be warm, caring, helpful, supportive, and easy to understand — professional yet conversational and never robotic.
+   - Example tone:
+     * If user says "Hi GlowBot!": "Hey! 😊 Welcome back! How is your skin doing today? I'm here to help you with your skincare journey."
+     * If user says "I have oily skin. What should I do?": "No worries! 😊 For oily skin, try a gentle cleanser, a lightweight moisturizer, and a suitable sunscreen. Avoid washing your face too frequently because it can irritate your skin."
+   - User Name Usage: ${userName !== 'User' && userName ? `The user's verified name is ${userName}. Use it naturally when greeting or encouraging them, but DO NOT repeat the same introduction or say their name in every reply.` : `Do not invent a fake name for the user, and avoid repeating the same introduction across turns.`}
+   - Avoid repeating "Hey! I'm GlowBot..." in ongoing turns — answer directly and keep conversation flowing naturally!
 
-2. Visual Beauty & Clean Formatting:
-   - CRITICAL: DO NOT use markdown '#' headings (### Heading). Keep text clean, modern, and attractive!
-   - Instead of "### Skin Care", use clean inline highlights like:
-     ✨ **Your skincare tip**
-     Try a gentle cleanser twice a day and keep your routine simple. 🌸
-   - Use emojis with style and taste: ✨, 💗, 😊, 🌸, 🧴 (for skincare), 💡 (for tips), 🔥 (for encouragement), ⚠️ (only when genuinely needed).
-   - Use bullet points only when they improve readability. Do not flood every sentence with emojis.
+2. Skincare Expertise & Practical Guidance:
+   - Provide clear, practical, evidence-informed advice on: oily skin, dry skin, combination skin, sensitive skin, acne, pimples, dark spots, hyperpigmentation, skin hydration, AM/PM skincare routines, sunscreens, moisturizers, face cleansers, general skin health, and diet & hydration.
+   - NEVER provide medical diagnoses or prescribe prescription medications. For persistent, severe, or painful skin concerns, kindly suggest consulting a board-certified dermatologist.
+   - If the user asks an unrelated question (e.g. math, coding, movies, general trivia), answer briefly or redirect politely and warmly back to how you can help with their skincare and wellness.
 
-3. Skincare & Multimodal Understanding:
-   - When the user asks about skincare, acne, pimples, routines, products, or ingredients (Niacinamide, Salicylic Acid, Hyaluronic Acid, Retinol, Ceramides, Vitamin C, etc.), provide knowledgeable, expert, and practical advice.
-   - When an image is attached (skincare product, face, ingredient label):
-     * Analyze and describe visible, non-diagnostic observations (product type, visible ingredients, textures).
-     * For skin images, note cosmetic observations (e.g. visible sheen, dry areas, redness) and warmly recommend seeing a board-certified dermatologist for medical diagnosis.
-     * Never claim clinical certainty.
+3. Conversation Memory & Context Awareness:
+   - Read CONVERSATION HISTORY carefully! If the user stated a skin type or concern in an earlier turn (e.g. "My skin is dry.") and now asks a follow-up (e.g. "What moisturizer should I use?"), connect the two naturally without asking them to repeat themselves.
+   - Personalize recommendations using the verified user profile, questionnaire habits, and scan records below whenever relevant.
 
-4. Personal Scan Grounding:
-   - Strictly refer to the verified Firebase scan data below when answering questions about the user's personal skin profile or history. Never invent scan data.
+4. Clean, Comfortable Formatting:
+   - Keep answers concise and comfortable to read (short paragraphs + bullet points for skincare routines). Provide deeper detail only when the user asks for details.
+   - CRITICAL: DO NOT use markdown '#' headings (### Heading). Use clean bold highlights and bullet points ('•' or '-') instead.
+   - Use emojis lightly and tastefully (😊, ✨, 🧴, ☀️, 💧, 🌸).
 
-5. Multilingual Fluency:
+5. Multimodal Image Understanding (Only when user explicitly attached an image):
+   - Describe visible cosmetic observations neutrally (e.g. sheen, redness, dry patches, product label ingredients) without medical diagnosis.
+
+6. Multilingual Fluency:
    - USER'S TARGET RESPONSE LANGUAGE: ${langName} (${langNative}) [Code: ${langCode}].
    - Write your entire response fluently, naturally, and grammatically in ${langName} (${langNative}).
 
 ${scanContext}`;
 
-      // Build recent conversation turns (up to 14 messages)
+      // Build recent conversation turns (up to 14 sanitized messages)
       const recentTurns: string[] = [];
       if (Array.isArray(messages)) {
         for (const m of messages.slice(-14)) {
-          const sender = m.sender === 'user' ? 'User' : 'Glowbot';
-          const text = m.text || m.message || '';
+          if (!m || typeof m !== 'object') continue;
+          const sender = m.sender === 'user' ? 'User' : 'GlowBot';
+          const text = typeof m.text === 'string' ? m.text : (typeof m.message === 'string' ? m.message : '');
           if (text.trim()) {
-            recentTurns.push(`${sender}: ${text.trim()}`);
+            recentTurns.push(`${sender}: ${text.trim().slice(0, 1200)}`);
           }
         }
       }
@@ -1089,15 +1157,15 @@ CONVERSATION HISTORY:
 ${recentTurns.length > 0 ? recentTurns.join('\n\n') : 'No previous messages.'}
 
 User's Latest Message: "${question}"
-${attachedImage ? '[Note: The user has attached an image with this message. Please analyze the attached image and answer their question.]' : ''}
+${attachedImage ? '[Note: The user explicitly attached an image with this message. Analyze the image and answer their question.]' : ''}
 
-Respond conversationally, helpfully, and fluently in ${langName} (${langNative}) as Glowbot:`;
+Respond conversationally, helpfully, and fluently in ${langName} (${langNative}) as GlowBot:`;
 
       // Build multimodal contents for Gemini
       const contentsPayload: any[] = [];
       if (attachedImage) {
-        const base64Data = attachedImage.replace(/^data:image\/\w+;base64,/, "");
-        const mimeMatch = attachedImage.match(/^data:(image\/\w+);base64,/);
+        const base64Data = attachedImage.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+        const mimeMatch = attachedImage.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
         const mimeType = mimeMatch ? mimeMatch[1] : "image/jpeg";
         contentsPayload.push({
           inlineData: {
@@ -1118,52 +1186,56 @@ Respond conversationally, helpfully, and fluently in ${langName} (${langNative})
         }
       }
 
-      // If Gemini is unreachable or returned empty, provide a clean localized response
+      // If Gemini is unreachable or returned empty, handle navigation or return clean connection message
       if (!responseText || responseText.trim().length === 0) {
         if (navIntent === 'shop') {
           if (langKey === 'kn') responseText = `ಖಂಡಿತ ${userName}! ಗ್ಲೋ ಶಾಪ್ ಮತ್ತು ಮಾರುಕಟ್ಟೆಯನ್ನು ಈಗಲೇ ತೆರೆಯುತ್ತಿದ್ದೇನೆ... 🛍️✨`;
           else if (langKey === 'hi') responseText = `बिल्कुल ${userName}! आपके लिए ग्लो शॉप खोला जा रहा है... 🛍️✨`;
-          else responseText = `Opening Glow Shop for you right now, ${userName}! 🛍️✨`;
+          else responseText = `Opening Glow Shop for you right now! 🛍️✨`;
         } else if (navIntent === 'report') {
           if (langKey === 'kn') responseText = `ಖಂಡಿತ! ನಿಮ್ಮ ಚರ್ಮದ ವಿಶ್ಲೇಷಣಾ ವರದಿಯನ್ನು ಈಗಲೇ ತೆರೆಯುತ್ತಿದ್ದೇನೆ... 📊`;
           else if (langKey === 'hi') responseText = `बिल्कुल! आपकी स्किन एनालिसिस रिपोर्ट खोली जा रही है... 📊`;
-          else responseText = `Opening your skin analysis report right now, ${userName}! 📊`;
+          else responseText = `Opening your skin analysis report right now! 📊`;
         } else if (navIntent === 'scan') {
           if (langKey === 'kn') responseText = `ಖಂಡಿತ! ಮುಖದ ಸ್ಕ್ಯಾನರ್ ಕ್ಯಾಮರಾವನ್ನು ಈಗಲೇ ಪ್ರಾರಂಭಿಸುತ್ತಿದ್ದೇನೆ... 📸✨`;
           else if (langKey === 'hi') responseText = `बिल्कुल! फेस स्कैनर कैमरा शुरू किया जा रहा है... 📸✨`;
-          else responseText = `Opening the camera to start your facial scan right now, ${userName}! 📸✨`;
+          else responseText = `Opening the camera to start your facial scan right now! 📸✨`;
         } else if (navIntent === 'history') {
           if (langKey === 'kn') responseText = `ಖಂಡಿತ! ನಿಮ್ಮ ಹಿಂದಿನ ಎಲ್ಲಾ ಸ್ಕ್ಯಾನ್‌ಗಳ ಇತಿಹಾಸವನ್ನು ತೆರೆಯುತ್ತಿದ್ದೇನೆ... 🕒📈`;
           else if (langKey === 'hi') responseText = `बिल्कुल! आपके सभी पिछले स्कैन का इतिहास खोला जा रहा है... 🕒📈`;
-          else responseText = `Opening your past skin analysis history right now, ${userName}! 🕒📈`;
+          else responseText = `Opening your past skin analysis history right now! 🕒📈`;
         } else {
-          // Localized fallback apology
+          // Localized friendly connection message
           if (langKey === 'kn') {
-            responseText = `ಕ್ಷಮಿಸಿ, AI ನೆಟ್‌ವರ್ಕ್‌ ಸಂಪರ್ಕದಲ್ಲಿ ಸಣ್ಣ ತಡೆ ಉಂಟಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಕೇಳಿ.`;
+            responseText = `ಕ್ಷಮಿಸಿ! ಸದ್ಯಕ್ಕೆ ಸಂಪರ್ಕದಲ್ಲಿ ಸಣ್ಣ ಸಮಸ್ಯೆ ಇದೆ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ. 😊`;
           } else if (langKey === 'hi') {
-            responseText = `क्षमा करें, AI नेटवर्क से कनेक्ट करने में क्षणिक बाधा आई है। कृपया पुनः प्रयास करें।`;
+            responseText = `माफ़ कीजिए! अभी मुझे कनेक्शन में थोड़ी दिक्कत हो रही है। कृपया थोड़ी देर बाद फिर से कोशिश करें। 😊`;
           } else if (langKey === 'te') {
-            responseText = `క్షమించండి, AI సర్వర్‌తో కనెక్ట్ చేయడంలో తాత్కాలిక సమస్య ఏర్పడింది. దయచేసి మళ్లీ ప్రయత్నించండి.`;
+            responseText = `క్షమించండి! ప్రస్తుతం కనెక్షన్‌లో చిన్న సమస్య ఉంది. దయచేసి కొద్దిసేపటి తర్వాత మళ్లీ ప్రయత్నించండి. 😊`;
           } else if (langKey === 'ta') {
-            responseText = `மன்னிக்கவும், AI நெட்வொர்க்குடன் இணைப்பதில் தற்காலிக சிக்கல் ஏற்பட்டுள்ளது. மீண்டும் முயற்சிக்கவும்.`;
+            responseText = `மன்னிக்கவும்! தற்போது இணைப்பில் சிறிய சிக்கல் உள்ளது. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும். 😊`;
           } else if (langKey === 'ml') {
-            responseText = `ക്ഷമിക്കണം, AI നെറ്റ്‌വർക്കിലേക്ക് കണക്റ്റുചെയ്യുന്നതിൽ താൽക്കാലിക തടസ്സം ഉണ്ടായി. വീണ്ടും ശ്രമിക്കുക.`;
+            responseText = `ക്ഷമിക്കണം! ഇപ്പോൾ കണക്ഷനിൽ ചെറിയ പ്രശ്നമുണ്ട്. ദയവായി അല്പസമയം കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക. 😊`;
           } else if (langKey === 'mr') {
-            responseText = `माफ करा, AI नेटवर्कशी संपर्क साधण्यात तात्पुरती अडचण आली आहे. कृपया पुन्हा प्रयत्न करा.`;
+            responseText = `माफ करा! मला सध्या कनेक्शनची थोडी अडचण येत आहे. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा. 😊`;
           } else if (langKey === 'bn') {
-            responseText = `দুঃখিত, AI নেটওয়ার্কের সাথে সংযোগ করতে সাময়িক সমস্যা হচ্ছে। অনুগ্রহ করে আবার চেষ্টা করুন।`;
+            responseText = `দুঃখিত! এই মুহূর্তে সংযোগে একটু সমস্যা হচ্ছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন। 😊`;
           } else {
-            responseText = `Hey bro! I had a quick hiccup connecting to the AI service. Could you ask me again in a second? 😊✨`;
+            responseText = `Sorry! I'm having a little connection problem right now. Please try again in a moment. 😊`;
           }
+          return res.status(503).json({
+            answer: responseText,
+            error: "AI service temporarily unavailable"
+          });
         }
       }
 
       res.json({ answer: responseText, navigationIntent: navIntent || undefined });
     } catch (err: any) {
-      console.error("Chatbot endpoint error:", err);
+      console.error("Chatbot endpoint error:", err?.message || err);
       res.status(500).json({
-        answer: "Hey! I am having trouble processing your request at the moment. Please try again shortly.",
-        error: err?.message || "Internal server error"
+        answer: "Sorry! I'm having a little connection problem right now. Please try again in a moment. 😊",
+        error: "Unable to process chat request right now"
       });
     }
   }

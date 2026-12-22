@@ -32,10 +32,12 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
     }
   ]);
   const [loading, setLoading] = useState(false);
+  const isSendingRef = React.useRef(false);
 
   const handleSend = async (customPrompt?: string) => {
     const textToSend = (customPrompt || inputMsg).trim();
-    if (!textToSend || loading) return;
+    if (!textToSend || loading || isSendingRef.current) return;
+    isSendingRef.current = true;
 
     const userMessage = {
       sender: 'user' as const,
@@ -99,11 +101,12 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({
         ...prev,
         {
           sender: 'bot',
-          text: "I'm having trouble connecting to Glowbot right now. Please check your network connection and try again in a moment.",
+          text: "Sorry! I'm having a little connection problem right now. Please try again in a moment. 😊",
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
     } finally {
+      isSendingRef.current = false;
       setLoading(false);
     }
   };

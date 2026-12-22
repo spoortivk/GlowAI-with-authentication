@@ -1,11 +1,11 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Camera, FileText, Bot, History, ShoppingBag, Sparkles, Sliders, Layers } from 'lucide-react';
+import { Home, Camera, FileText, Bot, History, ShoppingBag } from 'lucide-react';
 import { UserProfile } from '../types';
 
 interface FloatingQuickBarProps {
-  activeTab: 'scan' | 'report' | 'history' | 'chat' | 'hardware';
-  setActiveTab: (tab: 'scan' | 'report' | 'history' | 'chat' | 'hardware') => void;
+  activeTab: 'home' | 'scan' | 'report' | 'history' | 'chat' | 'hardware';
+  setActiveTab: (tab: 'home' | 'scan' | 'report' | 'history' | 'chat' | 'hardware') => void;
   hasCurrentReport: boolean;
   historyCount: number;
   cartCount: number;
@@ -32,6 +32,22 @@ export const FloatingQuickBar: React.FC<FloatingQuickBarProps> = ({
         transition={{ type: 'spring', stiffness: 400, damping: 30 }}
         className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 bg-[#020617]/85 backdrop-blur-2xl p-2 rounded-2xl border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.8)] ring-1 ring-teal-500/20"
       >
+        {/* Home Tab */}
+        <motion.button
+          whileHover={{ scale: 1.05, y: -2 }}
+          whileTap={{ scale: 0.94 }}
+          onClick={() => setActiveTab('home')}
+          className={`relative flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+            activeTab === 'home'
+              ? 'bg-gradient-to-r from-teal-400 to-emerald-400 text-slate-950 shadow-lg shadow-teal-500/25'
+              : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+          }`}
+          title="GlowAI Home"
+        >
+          <Home className="w-4 h-4" />
+          <span className="hidden sm:inline">Home</span>
+        </motion.button>
+
         {/* Scanner Tab */}
         <motion.button
           whileHover={{ scale: 1.05, y: -2 }}

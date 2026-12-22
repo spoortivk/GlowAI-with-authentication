@@ -44,6 +44,7 @@ interface FaceScannerProps {
   onAnalysisSuccess: (frames: string[], questionnaire?: SkinQuestionnaireAnswers) => Promise<void>;
   onError: (errMessage: string) => void;
   onUpdateSkinType?: (skinType: SkinType) => void;
+  onAcceptPrivacyConsent?: () => void;
   autoStartScanTrigger?: number;
 }
 
@@ -145,11 +146,15 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
   onAnalysisSuccess,
   onError,
   onUpdateSkinType,
+  onAcceptPrivacyConsent,
   autoStartScanTrigger = 0
 }) => {
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showPermissionModal, setShowPermissionModal] = useState<boolean>(() => {
+    if (!userProfile.privacyConsentAccepted) {
+      return true;
+    }
     try {
       return localStorage.getItem('glowai_camera_permission_granted') !== 'true';
     } catch {
@@ -220,6 +225,8 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
   const consecutiveValidRef = useRef<number>(0);
   const missedFramesRef = useRef<number>(0);
   const pendingScanModeRef = useRef<'instant' | 'visia' | null>(null);
+  const latestQualityRef = useRef<FaceQualityMetrics>(qualityMetrics);
+  const uploadedValidRef = useRef<boolean>(false);
 
   // Synchronized state updater
   const updateScannerState = useCallback((newState: ScannerState) => {
@@ -312,11 +319,11 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
   useEffect(() => {
     try {
       const alreadyGranted = localStorage.getItem('glowai_camera_permission_granted') === 'true';
-      if (alreadyGranted) {
+      if (alreadyGranted && userProfile.privacyConsentAccepted) {
         startCamera();
       }
     } catch {
-      startCamera();
+      // Wait for explicit permission modal interaction
     }
     return () => {
       stopCamera();
@@ -391,6 +398,7 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
           if (ctx) {
             ctx.drawImage(video, 0, 0, 320, 240);
             const metrics = evaluateFrameQuality(ctx, 320, 240, detection.primaryFace);
+            latestQualityRef.current = metrics;
             setQualityMetrics(metrics);
           }
         }
@@ -477,7 +485,7 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
     };
   }, [cameraActive, uploadedImage, isScanning, isScanFinished, updateScannerState]);
 
-  // Initiate Scan (Directly starts scan on tap)
+  // Initiate Scan (Validates face presence & frame quality before capturing)
   const initiateScanCountdown = (mode: 'instant' | 'visia') => {
     if (isScanning || isScanFinished) return;
 
@@ -488,8 +496,27 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
     }
 
     if (uploadedImage) {
+      if (!uploadedValidRef.current) {
+        onError(qualityMetrics.warnings[0] || 'Please upload a clear, well-lit portrait showing one human face before scanning.');
+        return;
+      }
       if (mode === 'instant') executeInstantCapture();
       else executeVisiaCapture();
+      return;
+    }
+
+    // Live Camera Quality & Face Verification Gate
+    const latestQ = latestQualityRef.current;
+    if (faceCount === 0 || (!detectedFace && scannerStateRef.current === 'SEARCHING_FOR_FACE')) {
+      onError('No human face detected. Uncover your camera, move into front-facing light, and center your face inside the oval guide.');
+      return;
+    }
+    if (faceCount > 1) {
+      onError('Multiple faces detected. Please ensure only one person is in front of the camera.');
+      return;
+    }
+    if (latestQ.lightingQuality === 'Too Dark' && !latestQ.faceDetected) {
+      onError(latestQ.warnings[0] || 'Camera frame is too dark or covered. Uncover the lens and move into brighter front-facing light.');
       return;
     }
 
@@ -595,10 +622,10 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
 
       if (elapsedMs % 600 === 0) {
         const frame = captureFrame();
-        if (frame) {
+        if (frame && !candidatePool.some((c) => c.frame === frame)) {
           candidatePool.push({
             frame,
-            score: qualityMetrics.overallQualityScore,
+            score: latestQualityRef.current.overallQualityScore,
             elapsed: elapsedMs
           });
         }
@@ -609,7 +636,9 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
         setIsScanning(false);
         updateScannerState('ANALYZING');
 
-        const selectedFrames = candidatePool.map((c) => c.frame);
+        // Rank captured frames by optical quality score and keep top 4 distinct frames
+        candidatePool.sort((a, b) => b.score - a.score);
+        const selectedFrames = candidatePool.slice(0, 4).map((c) => c.frame);
         if (selectedFrames.length === 0) {
           const fallback = captureFrame();
           if (fallback) selectedFrames.push(fallback);
@@ -662,28 +691,41 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
       if (typeof reader.result === 'string') {
         const dataUrl = reader.result;
         setUploadedImage(dataUrl);
+        uploadedValidRef.current = false;
         setCameraError(null);
         setIsScanFinished(false);
         setScanProgress(0);
 
-        // Immediate face detection verification on uploaded photo
+        // Immediate face detection & optical quality verification on uploaded photo
         const img = new Image();
         img.onload = async () => {
           const canvas = document.createElement('canvas');
           canvas.width = img.naturalWidth || 640;
           canvas.height = img.naturalHeight || 480;
-          const ctx = canvas.getContext('2d');
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
           if (ctx) {
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
             const detection = await detectFacesOnElement(canvas);
+            const quality = evaluateFrameQuality(ctx, canvas.width, canvas.height, detection.primaryFace);
+            latestQualityRef.current = quality;
+            setQualityMetrics(quality);
 
-            if (!detection.faceDetected || detection.faceCount === 0) {
+            if (!detection.faceDetected || detection.faceCount === 0 || !quality.faceDetected) {
+              uploadedValidRef.current = false;
               updateScannerState('SEARCHING_FOR_FACE');
-              onError('Notice: No clear human face detected in this photo. For accurate results, upload a clear front-facing portrait.');
+              const msg = quality.lightingQuality === 'Too Dark'
+                ? 'Photo is too dark or no clear face is visible. Upload a brighter front-facing portrait.'
+                : 'Notice: No clear human face detected in this photo. For accurate results, upload a clear front-facing portrait.';
+              setGuidanceMessage(msg);
+              onError(msg);
             } else if (detection.faceCount > 1) {
+              uploadedValidRef.current = false;
               updateScannerState('ALIGNMENT_REQUIRED');
-              onError('Notice: Multiple people detected. Please upload a portrait with only one subject.');
+              const msg = 'Notice: Multiple people detected. Please upload a portrait with only one subject.';
+              setGuidanceMessage(msg);
+              onError(msg);
             } else {
+              uploadedValidRef.current = true;
               setDetectedFace(detection.primaryFace || null);
               updateScannerState('FACE_READY');
               setGuidanceMessage('Face verified in photo — ready to scan.');
@@ -1282,7 +1324,10 @@ export const FaceScanner: React.FC<FaceScannerProps> = ({
         isOpen={showPermissionModal}
         onClose={() => setShowPermissionModal(false)}
         onGrantPermission={startCamera}
-        onUploadPhoto={() => {
+        userName={userProfile.name}
+        privacyConsentAccepted={!!userProfile.privacyConsentAccepted}
+        onAcceptPrivacyConsent={onAcceptPrivacyConsent}
+        onUploadInstead={() => {
           setShowPermissionModal(false);
           const input = document.querySelector('input[type="file"]') as HTMLInputElement;
           if (input) input.click();

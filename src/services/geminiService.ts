@@ -1,6 +1,33 @@
 import { UserProfile, SkinAnalysisResult, ChatMessage, SkinQuestionnaireAnswers, FacialRegion, CreatorProject, VideoGenerationConfig } from '../types';
-import { analyzeSkinFramePixels, buildResultFromPixelAnalysis, analyzeMultiFrameSequence } from '../lib/skinVisionAnalyzer';
+import { analyzeSkinFramePixels, buildResultFromPixelAnalysis, analyzeMultiFrameSequence, evaluateFrameQuality, FaceQualityMetrics } from '../lib/skinVisionAnalyzer';
 import { detectFacesOnElement } from '../lib/faceDetector';
+
+async function measureFrameQualityFromDataUrl(frameDataUrl: string): Promise<FaceQualityMetrics | null> {
+  if (typeof window === 'undefined' || !frameDataUrl) return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = async () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.min(480, img.naturalWidth || 320);
+        canvas.height = Math.min(360, img.naturalHeight || 240);
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const detection = await detectFacesOnElement(canvas);
+        const metrics = evaluateFrameQuality(ctx, canvas.width, canvas.height, detection.primaryFace);
+        if (!detection.faceDetected) {
+          metrics.faceDetected = false;
+        }
+        resolve(metrics);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = frameDataUrl;
+  });
+}
 
 function getStoredApiKey(): string | null {
   try {
@@ -185,6 +212,15 @@ export async function analyzeMultiFrameSkinScan(
     headers['x-gemini-api-key'] = customKey;
   }
 
+  const measuredQuality = frames && frames.length > 0
+    ? await measureFrameQualityFromDataUrl(frames[0])
+    : null;
+
+  // Immediate client-side poor-quality / covered-camera rejection before calling AI
+  if (measuredQuality && !measuredQuality.faceDetected && measuredQuality.lightingQuality === 'Too Dark') {
+    throw new Error('Image is too dark or no clear human face detected. Uncover your camera, move into bright front-facing light, and rescan.');
+  }
+
   let rawData: any = null;
 
   try {
@@ -195,42 +231,38 @@ export async function analyzeMultiFrameSkinScan(
         frames,
         userProfile,
         questionnaireAnswers,
+        qualityMetrics: measuredQuality || undefined,
         apiKey: customKey
       })
     });
 
     if (response.ok) {
       rawData = await response.json();
-      if (!rawData || rawData.fallbackToClientVision || rawData.scarCount === undefined || rawData.scarsDetected === undefined) {
-        console.info('Server requested client-side computer vision or returned data without scar analysis. Running multi-frame pixel analyzer.');
+      if (!rawData || rawData.fallbackToClientVision) {
+        console.info('Server requested client-side computer vision. Running multi-frame pixel analyzer.');
         if (frames && frames.length > 0) {
-          try {
-            return await analyzeMultiFrameSequence(frames, userProfile, questionnaireAnswers);
-          } catch {
-            return await runClientSidePixelAnalysis(frames[0], userProfile, questionnaireAnswers);
-          }
+          return await analyzeMultiFrameSequence(frames, userProfile, questionnaireAnswers);
         }
       }
     } else {
       const errJson = await response.json().catch(() => ({}));
-      if (errJson.error && errJson.error.includes('No clear human face detected')) {
-        throw new Error(errJson.error);
+      const msg = errJson.error || 'Server skin analysis failed';
+      if (response.status === 400) {
+        const validationErr: any = new Error(msg);
+        validationErr.isValidationRejection = true;
+        throw validationErr;
       }
-      throw new Error(errJson.error || 'Server skin analysis failed');
+      throw new Error(msg);
     }
   } catch (err: any) {
-    // If the error was explicitly a face detection rejection, rethrow it so the user can re-align their face!
-    if (err?.message && err.message.includes('No clear human face detected')) {
+    // Rethrow explicit face/lighting/quality rejection errors so user gets clear guidance!
+    if (err?.isValidationRejection || (err?.message && (err.message.includes('No clear human face') || err.message.includes('too dark') || err.message.includes('Image is too')))) {
       throw err;
     }
 
     console.warn('Backend skin analysis API unavailable, running multi-frame Computer Vision pixel analysis:', err);
     if (frames && frames.length > 0) {
-      try {
-        return await analyzeMultiFrameSequence(frames, userProfile, questionnaireAnswers);
-      } catch {
-        return await runClientSidePixelAnalysis(frames[0], userProfile, questionnaireAnswers);
-      }
+      return await analyzeMultiFrameSequence(frames, userProfile, questionnaireAnswers);
     }
     return generateIntelligentDynamicFallback(userProfile, questionnaireAnswers);
   }
@@ -302,13 +334,19 @@ export async function analyzeMultiFrameSkinScan(
       `Dermatological assessment of ${rawData.skinType || 'Normal'} skin profile`,
       'Relative T-zone vs U-zone sebum balance verified across multi-frame sequence'
     ],
-    frameQualitySummary: rawData.frameQualitySummary || {
+    frameQualitySummary: rawData.frameQualitySummary || (measuredQuality ? {
+      sharpness: measuredQuality.sharpness,
+      brightness: measuredQuality.brightness,
+      centeringScore: measuredQuality.centeringScore,
+      analyzedFramesCount: frames.length,
+      status: measuredQuality.confidence >= 75 ? 'Optimal' : measuredQuality.confidence >= 55 ? 'Acceptable' : 'Suboptimal'
+    } : {
       sharpness: 18,
       brightness: 125,
       centeringScore: 88,
       analyzedFramesCount: frames.length,
       status: 'Optimal'
-    },
+    }),
     lowConfidenceWarning: !!rawData.lowConfidenceWarning || rawData.skinType === 'Unknown' || (rawData.skinTypeConfidence !== undefined && rawData.skinTypeConfidence < 65),
     explanation: rawData.explanation || 'Result calculated from high-resolution facial frames and intake analysis.',
     contributingFactors: rawData.contributingFactors || [`${rawData.skinType || 'Normal'} skin baseline`],
@@ -339,6 +377,12 @@ export interface ChatbotResponse {
   isCreator?: boolean;
 }
 
+function sanitizeScanForChat(scan: SkinAnalysisResult | null): Partial<SkinAnalysisResult> | null {
+  if (!scan) return null;
+  const { capturedFrame: _omittedFrame, ...rest } = scan;
+  return rest;
+}
+
 export async function askSkincareChatbot(
   messages: ChatMessage[],
   currentAnalysis: SkinAnalysisResult | null,
@@ -349,51 +393,58 @@ export async function askSkincareChatbot(
   image?: string,
   activeVideoConfig?: VideoGenerationConfig
 ): Promise<ChatbotResponse> {
-  const customKey = getStoredApiKey();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json'
-  };
-  if (customKey) {
-    headers['x-gemini-api-key'] = customKey;
+  const cleanQuestion = (question || '').trim();
+  if (!cleanQuestion && !image) {
+    throw new Error('Please enter a question for GlowBot.');
   }
 
   const payload = {
-    messages,
-    currentAnalysis,
-    analysisHistory,
+    messages: messages.slice(-14).map((m) => ({
+      sender: m.sender,
+      text: (m.text || m.message || '').slice(0, 1200)
+    })),
+    currentAnalysis: sanitizeScanForChat(currentAnalysis),
+    analysisHistory: Array.isArray(analysisHistory)
+      ? analysisHistory.slice(0, 10).map((s) => sanitizeScanForChat(s))
+      : [],
     userProfile,
-    question,
+    question: cleanQuestion,
     targetLanguage,
     userId: userProfile?.userId,
-    apiKey: customKey,
     image,
     activeVideoConfig
   };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25000);
 
   let response: Response;
   try {
     response = await fetch('/api/chat', {
       method: 'POST',
-      headers,
-      body: JSON.stringify(payload)
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
     });
   } catch {
     // Fallback attempt to /api/chat-skincare
     response = await fetch('/api/chat-skincare', {
       method: 'POST',
-      headers,
-      body: JSON.stringify(payload)
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
     });
+  } finally {
+    clearTimeout(timeoutId);
   }
 
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || 'Failed to contact Glowbot.');
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data || typeof data.answer !== 'string' || !data.answer.trim()) {
+    throw new Error(data?.answer || data?.error || "Sorry! I'm having a little connection problem right now. Please try again in a moment. 😊");
   }
 
-  const data = await response.json();
   return {
-    answer: data.answer || 'I am sorry, I could not process your question at this time.',
+    answer: data.answer,
     navigationIntent: data.navigationIntent,
     generatedImage: data.generatedImage,
     creatorProject: data.creatorProject,

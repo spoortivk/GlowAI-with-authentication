@@ -140,29 +140,35 @@ export interface PixelAnalysisOutput {
   avgFacePoreRate?: number;
   contrastRatio?: number;
   lowConfidenceWarning?: boolean;
+  skinToneTier?: 'light' | 'medium' | 'deep';
 }
 
 /**
  * Checks if RGB pixel matches typical human skin color range
- * Works across diverse Fitzpatrick skin phototypes (I through VI).
- * Rejects pure whites/blacks and non-skin dominant channels.
+ * Works across diverse Fitzpatrick skin phototypes (I through VI, including deep melanin-rich tones).
+ * Rejects pitch-black / covered lens, pure clipped whites, and non-skin hues.
  */
 export function isSkinPixel(r: number, g: number, b: number): boolean {
-  // Reject absolute shadow / near-black
-  if (r <= 28 || g <= 18 || b <= 14) return false;
-  
-  // Reject blown-out pure white / clipping highlight
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+  // Reject pitch black / lens-covered pixels and clipped pure whites
+  if (lum < 18 || lum > 248) return false;
   if (r > 248 && g > 248 && b > 245) return false;
 
-  // For human skin, red channel is almost universally primary or co-dominant with green
-  if (r < g - 6 || r < b - 6) return false;
+  // For human skin across phototypes I-VI, red stays >= green/blue (within mild WB tolerance)
+  if (r < g - 4 || r < b - 2) return false;
+
+  // YCbCr chrominance envelope accurately isolates Fitzpatrick I-VI skin tones even in lower luminance
+  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+  if (cb >= 74 && cb <= 132 && cr >= 131 && cr <= 178) {
+    return true;
+  }
 
   const total = Math.max(1, r + g + b);
   const rn = r / total;
   const gn = g / total;
-
-  // Normalized chromaticity envelope for skin tones
-  return rn > 0.30 && rn < 0.68 && gn > 0.22 && gn < 0.45;
+  return rn > 0.31 && rn < 0.68 && gn > 0.21 && gn < 0.45 && (r - b) >= 6;
 }
 
 /**
@@ -215,6 +221,9 @@ export function evaluateFrameQuality(
 
     let skinPixelCount = 0;
     let totalSkinLuminance = 0;
+    let skinLumSqSum = 0;
+    let totalLuminance = 0;
+    let totalSamples = 0;
     let edgeSum = 0;
     let edgeSamples = 0;
     const step = 4;
@@ -226,28 +235,37 @@ export function evaluateFrameQuality(
         const g = data[idx + 1];
         const b = data[idx + 2];
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        totalLuminance += lum;
+        totalSamples++;
 
         if (isSkinPixel(r, g, b)) {
           skinPixelCount++;
           totalSkinLuminance += lum;
+          skinLumSqSum += lum * lum;
         }
 
         // Sharpness in face center
         if (x + step < endX && y + step < endY) {
           const rightIdx = (y * width + (x + step)) * 4;
           const downIdx = ((y + step) * width + x) * 4;
-          edgeSum += Math.abs(r - data[rightIdx]) + Math.abs(r - data[downIdx]);
+          const rightLum = 0.299 * data[rightIdx] + 0.587 * data[rightIdx + 1] + 0.114 * data[rightIdx + 2];
+          const downLum = 0.299 * data[downIdx] + 0.587 * data[downIdx + 1] + 0.114 * data[downIdx + 2];
+          edgeSum += Math.abs(lum - rightLum) + Math.abs(lum - downLum);
           edgeSamples++;
         }
       }
     }
 
-    const facePixelsSampled = Math.max(1, ((endX - startX) / step) * ((endY - startY) / step));
+    const facePixelsSampled = Math.max(1, totalSamples);
     const skinCoverage = (skinPixelCount / facePixelsSampled) * 100;
-    const avgSkinLum = skinPixelCount > 0 ? totalSkinLuminance / skinPixelCount : 128;
-    const avgSharpness = edgeSamples > 0 ? edgeSum / edgeSamples : 15;
-    const isSharp = avgSharpness >= 10;
-    const isSteady = avgSharpness >= 12;
+    const avgFrameLum = totalLuminance / facePixelsSampled;
+    const avgSkinLum = skinPixelCount > 0 ? totalSkinLuminance / skinPixelCount : avgFrameLum;
+    const skinLumStdDev = skinPixelCount > 0
+      ? Math.sqrt(Math.max(0, (skinLumSqSum / skinPixelCount) - avgSkinLum * avgSkinLum))
+      : 0;
+    const avgSharpness = edgeSamples > 0 ? edgeSum / edgeSamples : 12;
+    const isSharp = avgSharpness >= 9;
+    const isSteady = avgSharpness >= 11;
 
     const validation = validateFacePosition(detectedFace, 1);
     const devX = Math.abs(bb.centerX - 0.5);
@@ -259,31 +277,34 @@ export function evaluateFrameQuality(
     if (validation.status === 'TOO_FAR') distanceStatus = 'Too Far';
     else if (validation.status === 'TOO_CLOSE') distanceStatus = 'Too Close';
 
+    // Distinguish a well-lit dark/melanin-rich face (clear edges & facial contrast) from an obscured/dark room
     let lightingQuality: 'Too Dark' | 'Optimal' | 'Too Bright' = 'Optimal';
     const warnings: string[] = [];
-    if (avgSkinLum < 45) {
+    const isPitchBlackOrObscured = avgFrameLum < 24 || skinCoverage < 8 || (avgSkinLum < 32 && skinLumStdDev < 8);
+    const isUnderexposedForSkin = avgSkinLum < 34 || (avgSkinLum < 46 && avgSharpness < 8.5);
+    if (isPitchBlackOrObscured || isUnderexposedForSkin) {
       lightingQuality = 'Too Dark';
-      warnings.push('Increase front lighting on your face for accurate skin analysis.');
-    } else if (avgSkinLum > 220) {
+      warnings.push('Lighting is too dark or camera is obstructed. Uncover the lens and face a bright front light.');
+    } else if (avgSkinLum > 224) {
       lightingQuality = 'Too Bright';
       warnings.push('Lighting is over-exposed. Avoid strong direct glare or camera flash.');
     }
 
-    const sharpnessScore = Math.min(100, Math.round((avgSharpness / 24) * 100));
-    const exposureScore = lightingQuality === 'Optimal' ? Math.max(0, 100 - Math.abs(avgSkinLum - 130) * 0.8) : 40;
+    const sharpnessScore = Math.min(100, Math.round((avgSharpness / 22) * 100));
+    const exposureScore = lightingQuality === 'Optimal' ? Math.max(45, 100 - Math.abs(avgSkinLum - 120) * 0.45) : 25;
     const distanceScore = distanceStatus === 'Optimal' ? 100 : 50;
 
-    const overallQualityScore = Math.round(
-      20 +
+    const overallQualityScore = Math.min(100, Math.max(0, Math.round(
+      (isPitchBlackOrObscured ? 0 : 15) +
       sharpnessScore * 0.30 +
-      centeringScore * 0.25 +
-      exposureScore * 0.25 +
-      distanceScore * 0.20
-    );
+      centeringScore * 0.20 +
+      exposureScore * 0.20 +
+      distanceScore * 0.15
+    )));
 
     return {
-      faceDetected: true,
-      confidence: Math.round(detectedFace.confidence * 100),
+      faceDetected: !isPitchBlackOrObscured,
+      confidence: isPitchBlackOrObscured ? 0 : Math.round(detectedFace.confidence * 100),
       brightness: Math.round(avgSkinLum),
       lightingQuality,
       sharpness: Math.round(avgSharpness),
@@ -293,7 +314,9 @@ export function evaluateFrameQuality(
       isCentered,
       distanceStatus,
       isSteady,
-      guidanceMessage: validation.guidanceMessage,
+      guidanceMessage: isPitchBlackOrObscured
+        ? 'Too dark or no face visible — move into bright front lighting'
+        : validation.guidanceMessage,
       warnings,
       overallQualityScore,
       faceBounds: bb,
@@ -438,13 +461,13 @@ export function evaluateFrameQuality(
     : 40;
   const distanceScore = distanceStatus === 'Optimal' ? 100 : 50;
   
-  const overallQualityScore = Math.round(
-    (faceDetected ? 20 : 0) +
+  const overallQualityScore = Math.min(100, Math.max(0, Math.round(
+    (faceDetected ? 15 : 0) +
     sharpnessScore * 0.30 +
-    centeringScore * 0.25 +
-    exposureScore * 0.25 +
-    distanceScore * 0.20
-  );
+    centeringScore * 0.20 +
+    exposureScore * 0.20 +
+    distanceScore * 0.15
+  )));
 
   const confidence = Math.min(99, Math.max(35, overallQualityScore));
 
@@ -684,8 +707,65 @@ export function analyzeSkinFramePixels(
     height,
     faceBounds ? { boundingBox: faceBounds, confidence: 0.9, landmarks, detectorTier: 'feature-cascade' } : undefined
   );
-  const imageData = ctx.getImageData(0, 0, width, height);
+
+  // Preprocess working buffer at fixed 320x240 resolution with soft white-balance normalization
+  // so blemish/scar cluster radii and lighting casts remain consistent regardless of camera resolution.
+  const WORK_W = 320;
+  const WORK_H = 240;
+  let workCtx: CanvasRenderingContext2D = ctx;
+  let workW = width;
+  let workH = height;
+
+  if (typeof document !== 'undefined') {
+    const workCanvas = document.createElement('canvas');
+    workCanvas.width = WORK_W;
+    workCanvas.height = WORK_H;
+    const wCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+    if (wCtx) {
+      wCtx.drawImage(ctx.canvas, 0, 0, width, height, 0, 0, WORK_W, WORK_H);
+      const rawBuf = wCtx.getImageData(0, 0, WORK_W, WORK_H);
+      const px = rawBuf.data;
+
+      // Clamped gray-world white balance on facial pixels to prevent warm/cool bulb bias
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let cnt = 0;
+      for (let i = 0; i < px.length; i += 16) {
+        const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        if (l > 20 && l < 240) {
+          rSum += px[i];
+          gSum += px[i + 1];
+          bSum += px[i + 2];
+          cnt++;
+        }
+      }
+      if (cnt > 50) {
+        const avgR = rSum / cnt;
+        const avgG = gSum / cnt;
+        const avgB = bSum / cnt;
+        const avgGray = (avgR + avgG + avgB) / 3;
+        const clampGain = (g: number) => Math.max(0.86, Math.min(1.16, g));
+        const rGain = clampGain(avgGray / Math.max(1, avgR));
+        const gGain = clampGain(avgGray / Math.max(1, avgG));
+        const bGain = clampGain(avgGray / Math.max(1, avgB));
+        for (let i = 0; i < px.length; i += 4) {
+          px[i] = Math.min(255, Math.round(px[i] * rGain));
+          px[i + 1] = Math.min(255, Math.round(px[i + 1] * gGain));
+          px[i + 2] = Math.min(255, Math.round(px[i + 2] * bGain));
+        }
+        wCtx.putImageData(rawBuf, 0, 0);
+      }
+      workCtx = wCtx;
+      workW = WORK_W;
+      workH = WORK_H;
+    }
+  }
+
+  const imageData = workCtx.getImageData(0, 0, workW, workH);
   const data = imageData.data;
+  width = workW;
+  height = workH;
 
   const fb = faceBounds || quality.faceBounds || {
     xMin: 0.20,
@@ -926,12 +1006,18 @@ export function analyzeSkinFramePixels(
         const isEyebrowBorder = (z.region === 'Forehead' && y > Math.floor(height * 0.34));
 
         if (!isLipBorder && !isEyebrowBorder) {
+          const avgZoneRGDelta = stats.skinPixels > 0 ? (stats.totalR - stats.totalG) / stats.skinPixels : 15;
+          const localRGDelta = r - g;
+
           // 1. Active Pimple / Inflammatory Papule / Pustule
-          // Must exhibit prominent localized erythema well above local zone average and sufficient red channel
-          const isPimpleCandidate = (redRatio > Math.max(0.78, stats.avgRedRatio * 1.18) && r > 90);
+          // Uses relative zone contrast rather than a fixed redRatio floor so darker/warm skin tones are not penalized
+          const isPimpleCandidate =
+            redRatio > Math.max(stats.avgRedRatio * 1.24, 0.72) &&
+            localRGDelta > Math.max(14, avgZoneRGDelta + 14) &&
+            r > 65;
           if (isPimpleCandidate) {
             const intensity = Math.min(100, Math.round((redRatio - stats.avgRedRatio) * 140 + 50));
-            const existing = pimpleClusters.find(c => Math.hypot(c.x - x, c.y - y) < 14);
+            const existing = pimpleClusters.find(c => Math.hypot(c.x - x, c.y - y) < 16);
             if (existing) {
               existing.hits++;
               existing.maxIntensity = Math.max(existing.maxIntensity, intensity);
@@ -949,9 +1035,9 @@ export function analyzeSkinFramePixels(
 
           // 2. Blackhead: Tiny dark follicular comedone in Nose or central T-zone
           const isBlackheadCandidate = (z.region === 'Nose' || z.region === 'Forehead') && 
-            (lum < stats.avgLum * 0.65 && lum > 20 && Math.abs(r - g) < 18);
+            (lum < stats.avgLum * 0.62 && lum > 18 && Math.abs(r - g) < 16);
           if (isBlackheadCandidate) {
-            const existingBh = blackheadClusters.find(c => Math.hypot(c.x - x, c.y - y) < 10);
+            const existingBh = blackheadClusters.find(c => Math.hypot(c.x - x, c.y - y) < 12);
             if (existingBh) {
               existingBh.hits++;
             } else {
@@ -961,9 +1047,9 @@ export function analyzeSkinFramePixels(
 
           // 3. Whitehead: Tiny pale comedone (closed pore bump)
           const hasChroma = (r - Math.min(g, b)) > 12;
-          const isWhiteheadCandidate = (lum > stats.avgLum * 1.25 && lum < 240 && hasChroma) && (z.region === 'Chin' || z.region === 'Nose');
+          const isWhiteheadCandidate = (lum > stats.avgLum * 1.28 && lum < 238 && hasChroma) && (z.region === 'Chin' || z.region === 'Nose');
           if (isWhiteheadCandidate) {
-            const existingWh = whiteheadClusters.find(c => Math.hypot(c.x - x, c.y - y) < 10);
+            const existingWh = whiteheadClusters.find(c => Math.hypot(c.x - x, c.y - y) < 12);
             if (existingWh) {
               existingWh.hits++;
             } else {
@@ -971,13 +1057,13 @@ export function analyzeSkinFramePixels(
             }
           }
 
-          // 4. Post-inflammatory hyperpigmentation / dark marks
-          const isDarkMark = (lum < stats.avgLum * 0.72 && lum > 35 && (r > g || r > b));
-          const isPieMark = (redRatio > stats.avgRedRatio * 1.15 && lum <= stats.avgLum * 0.95 && r > 85);
+          // 4. Post-inflammatory hyperpigmentation / dark marks (strict localized contrast vs zone mean, excluding broad contour shadows)
+          const isDarkMark = (lum < stats.avgLum * 0.62 && lum > 24 && (r - b) >= 8);
+          const isPieMark = (redRatio > stats.avgRedRatio * 1.22 && localRGDelta > avgZoneRGDelta + 12 && lum <= stats.avgLum * 0.92 && r > 70);
 
           if (isDarkMark || isPieMark) {
-            const scarIntensity = Math.min(100, Math.round(((stats.avgLum - lum) / stats.avgLum) * 120 + 35));
-            const existingScar = scarClusters.find(c => Math.hypot(c.x - x, c.y - y) < 14);
+            const scarIntensity = Math.min(100, Math.round(((stats.avgLum - lum) / Math.max(1, stats.avgLum)) * 120 + 35));
+            const existingScar = scarClusters.find(c => Math.hypot(c.x - x, c.y - y) < 18);
             if (existingScar) {
               existingScar.hits++;
               existingScar.maxIntensity = Math.max(existingScar.maxIntensity, scarIntensity);
@@ -997,11 +1083,11 @@ export function analyzeSkinFramePixels(
     }
   }
 
-  // Filter clusters: require robust coherent cluster morphology (at least 4 hits) to eliminate single-pixel noise and normal skin curvature
-  const confirmedPimples = pimpleClusters.filter(c => c.hits >= 4 && c.maxIntensity >= 60);
-  const confirmedScars = scarClusters.filter(c => c.hits >= 5 && c.maxIntensity >= 52);
-  const confirmedBlackheads = blackheadClusters.filter(c => c.hits >= 3 && c.hits <= 16);
-  const confirmedWhiteheads = whiteheadClusters.filter(c => c.hits >= 3 && c.hits <= 14);
+  // Filter clusters: coherent localized spots only (reject broad lighting shadows > 48 hits or single-pixel noise < 4 hits)
+  const confirmedPimples = pimpleClusters.filter(c => c.hits >= 4 && c.hits <= 45 && c.maxIntensity >= 62).slice(0, 14);
+  const confirmedScars = scarClusters.filter(c => c.hits >= 5 && c.hits <= 48 && c.maxIntensity >= 56).slice(0, 16);
+  const confirmedBlackheads = blackheadClusters.filter(c => c.hits >= 3 && c.hits <= 14).slice(0, 12);
+  const confirmedWhiteheads = whiteheadClusters.filter(c => c.hits >= 3 && c.hits <= 12).slice(0, 10);
 
   const detectedSpots: DetectedSpot[] = [
     ...confirmedPimples.map(p => ({
@@ -1370,7 +1456,8 @@ export function analyzeSkinFramePixels(
     avgFaceRoughness,
     avgFacePoreRate,
     contrastRatio: sebumContrastRatio,
-    lowConfidenceWarning
+    lowConfidenceWarning,
+    skinToneTier: avgFaceLum < 88 ? 'deep' : avgFaceLum < 148 ? 'medium' : 'light'
   };
 }
 
@@ -1419,6 +1506,7 @@ export function buildResultFromPixelAnalysis(
   const isDry = skinType === 'Dry';
   const isOily = skinType === 'Oily';
   const isSensitive = skinType === 'Sensitive';
+  const isDeepMelanin = analysis.skinToneTier === 'deep';
 
   const morningRoutine = [
     isDry
@@ -1428,8 +1516,8 @@ export function buildResultFromPixelAnalysis(
       : 'Gentle pH-balanced hydrating cleanser',
     isSensitive
       ? 'Centella Asiatica (Cica) soothing barrier ampoule'
-      : scarsDetected
-      ? 'Vitamin C 10% + Alpha Arbutin radiance serum to fade post-acne scars'
+      : (scarsDetected || isDeepMelanin)
+      ? 'Vitamin C 10% + Niacinamide / Alpha Arbutin serum (prevents post-inflammatory dark marks & evens tone)'
       : isDry
       ? 'Hyaluronic acid & Vitamin B5 hydrating serum'
       : 'Vitamin C 10% antioxidant radiance serum',
@@ -1438,13 +1526,15 @@ export function buildResultFromPixelAnalysis(
       : isOily
       ? 'Ultra-lightweight oil-free hydrating water gel'
       : 'Lightweight non-comedogenic daily moisturizer',
-    'Broad-spectrum SPF 50+ mineral sunscreen (prevents UV scar hyperpigmentation)'
+    isDeepMelanin
+      ? 'Zero-white-cast broad-spectrum SPF 50+ PA++++ aqua gel sunscreen (protects melanin-rich skin from dark spots without grey/white residue)'
+      : 'Broad-spectrum SPF 50+ mineral sunscreen (prevents UV scar hyperpigmentation)'
   ];
 
   const eveningRoutine = [
     'Double cleanse: Gentle micellar cleansing milk followed by water cleanser',
-    scarsDetected || isOily
-      ? 'Niacinamide 10% + Zinc 1% serum (regulates sebum & fades post-acne pigmentation)'
+    (scarsDetected || isOily || isDeepMelanin)
+      ? 'Niacinamide 5-10% + Azelaic Acid / Zinc serum (regulates sebum & gently fades uneven hyperpigmentation without irritation)'
       : isDry
       ? 'Multi-peptide barrier repair serum with Squalane'
       : 'Niacinamide serum for cellular barrier recovery',
@@ -1467,10 +1557,10 @@ export function buildResultFromPixelAnalysis(
 
   const skincareSuggestions = [
     acneDetected ? 'Apply targeted BHA salicylic acid or spot treatment on active blemishes only' : 'Continue daily barrier maintenance',
-    scarsDetected ? 'Use Niacinamide 10% and Azelaic Acid nightly to accelerate post-acne scar fading' : 'Antioxidant serum for even skin tone',
+    (scarsDetected || isDeepMelanin) ? 'Use gentle Niacinamide or Azelaic Acid 10% nightly; avoid harsh physical scrubs that trigger dark spots (PIH)' : 'Antioxidant serum for even skin tone',
     isOily ? 'Use oil-free, non-comedogenic gel moisturizer to avoid pore congestion' : 'Barrier-supportive hydration',
     darkCirclesDetected ? 'Gentle caffeine & peptide eye contour gel morning and night' : 'Hydrating antioxidant eye cream',
-    'Broad-spectrum SPF 50+ UV protection applied daily'
+    isDeepMelanin ? 'Apply zero-white-cast broad-spectrum SPF 50+ daily to prevent UV melanin darkening' : 'Broad-spectrum SPF 50+ UV protection applied daily'
   ];
 
   const recommendedFruits: RecommendedDietItem[] = [
@@ -1809,15 +1899,14 @@ export async function analyzeMultiFrameSequence(
     }
   }
 
-  // If no frame passed face detection, fall back to analyzing first frame anyway
+  // Reject if NO frame contained a visible, sufficiently lit human face
   if (outputs.length === 0) {
-    const fallbackOut = await analyzeSingleFrame(frames[0]);
-    if (fallbackOut) {
-      outputs.push(fallbackOut);
-    } else {
-      throw new Error('Unable to decode camera frames for skin analysis.');
-    }
+    throw new Error('No clear human face detected or the lighting is too dark/blurry. Please uncover your camera, move into bright front-facing light, center your face in the guide, and rescan.');
   }
+
+  // Rank by composite optical quality and keep the best frames
+  outputs.sort((a, b) => b.quality.overallQualityScore - a.quality.overallQualityScore);
+  const topOutputs = outputs.slice(0, 6);
 
   // Median helper
   const median = (values: number[]): number => {
@@ -1828,22 +1917,22 @@ export async function analyzeMultiFrameSequence(
   };
 
   // Robust Multi-Frame Aggregation:
-  // Collect metrics across all good frames
-  const tZoneShineValues = outputs.map(o => o.tZoneShineRate);
-  const cheekShineValues = outputs.map(o => o.cheekShineRate);
-  const scores = outputs.map(o => o.overallScore);
+  // Collect metrics across all top-ranked good frames
+  const tZoneShineValues = topOutputs.map(o => o.tZoneShineRate);
+  const cheekShineValues = topOutputs.map(o => o.cheekShineRate);
+  const scores = topOutputs.map(o => o.overallScore);
 
   // Filter outlier spikes (e.g. if one frame has 2x higher shine than median due to head angle reflection)
   const medianTZone = median(tZoneShineValues);
   const medianCheek = median(cheekShineValues);
-  const validOutputs = outputs.filter(o => {
+  const validOutputs = topOutputs.filter(o => {
     const isOutlierTZone = o.tZoneShineRate > Math.max(0.08, medianTZone * 2.2);
     const isOutlierCheek = o.cheekShineRate > Math.max(0.06, medianCheek * 2.2);
     return !(isOutlierTZone || isOutlierCheek);
   });
 
-  const activeOutputs = validOutputs.length > 0 ? validOutputs : outputs;
-  const filteredOutliersCount = outputs.length - activeOutputs.length;
+  const activeOutputs = validOutputs.length > 0 ? validOutputs : topOutputs;
+  const filteredOutliersCount = topOutputs.length - activeOutputs.length;
 
   // Aggregate values via median
   const finalTZoneShine = median(activeOutputs.map(o => o.tZoneShineRate));

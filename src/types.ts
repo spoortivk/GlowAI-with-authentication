@@ -159,6 +159,15 @@ export interface CartItem {
   quantity: number;
 }
 
+export interface OnboardingQuestionnaireAnswers {
+  skinType: 'Oily' | 'Dry' | 'Normal' | 'Combination' | 'Sensitive' | 'Not Sure';
+  mainConcern: 'Acne' | 'Pimples' | 'Dark Spots' | 'Pigmentation' | 'Dullness' | 'None';
+  drynessFrequency: 'Never' | 'Sometimes' | 'Often' | 'Always';
+  waterIntake: 'Less than 1 litre' | '1–2 litres' | '2–3 litres' | 'More than 3 litres';
+  skincareGoal: 'Clear Skin' | 'Hydration' | 'Glow' | 'Acne Control' | 'Even Skin Tone';
+  completedAt?: string;
+}
+
 export interface UserProfile {
   userId: string;
   name: string;           // 1. Name
@@ -168,6 +177,10 @@ export interface UserProfile {
   occupation?: string;     // 3. Occupation / Role (e.g. Student)
   primaryConcern?: string; // 4. Primary Skin Concern
   skinType?: SkinType;     // 5. Self-Reported Skin Type
+  onboardingCompleted?: boolean;
+  onboardingQuestionnaire?: OnboardingQuestionnaireAnswers;
+  privacyConsentAccepted?: boolean;
+  privacyConsentAt?: string;
   createdAt?: string;
   updatedAt?: string;
   lastLoginAt?: string;

@@ -1,45 +1,95 @@
-import React, { useState } from 'react';
-import { User, X, Check, ShieldCheck, Briefcase, Target, Sparkles, Calendar, Mail, UserPlus } from 'lucide-react';
-import { UserProfile, SkinType } from '../types';
+import React, { useState, useEffect } from 'react';
+import {
+  User,
+  X,
+  Check,
+  ShieldCheck,
+  Briefcase,
+  Target,
+  Sparkles,
+  Calendar,
+  Mail,
+  KeyRound,
+  Trash2,
+  ClipboardList,
+  History,
+  AlertTriangle
+} from 'lucide-react';
+import { UserProfile, SkinType, OnboardingQuestionnaireAnswers } from '../types';
+import { changeUserPassword, deleteUserAccountAndData } from '../lib/firebase';
 
 interface UserProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentProfile: UserProfile;
+  userEmail?: string;
   onSaveProfile: (profile: UserProfile) => Promise<void>;
-  onSwitchUser?: (newUser: UserProfile) => Promise<void>;
+  onOpenHistory?: () => void;
+  onClearScanImages?: () => Promise<void>;
+  onAccountDeleted?: () => void;
 }
+
+const DEFAULT_QUESTIONNAIRE: OnboardingQuestionnaireAnswers = {
+  skinType: 'Normal',
+  mainConcern: 'None',
+  drynessFrequency: 'Sometimes',
+  waterIntake: '1–2 litres',
+  skincareGoal: 'Glow'
+};
 
 export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   isOpen,
   onClose,
   currentProfile,
+  userEmail,
   onSaveProfile,
-  onSwitchUser
+  onOpenHistory,
+  onClearScanImages,
+  onAccountDeleted
 }) => {
+  const [activeSection, setActiveSection] = useState<'profile' | 'questionnaire' | 'security'>('profile');
+
   // Key Information Fields
-  const [name, setName] = useState(currentProfile.name || 'Alex Morgan');
-  const [email, setEmail] = useState(() => {
-    if (currentProfile.email) return currentProfile.email;
-    try {
-      return localStorage.getItem('glowai_user_email') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [age, setAge] = useState<number | undefined>(currentProfile.age || 20);
+  const [name, setName] = useState(currentProfile.name || 'Glow User');
+  const [email, setEmail] = useState(userEmail || currentProfile.email || '');
+  const [age, setAge] = useState<number | undefined>(currentProfile.age || 22);
   const [occupation, setOccupation] = useState(currentProfile.occupation || 'Student');
   const [primaryConcern, setPrimaryConcern] = useState(currentProfile.primaryConcern || 'Acne & Pimple Control');
-  const [skinType, setSkinType] = useState<SkinType>(currentProfile.skinType || 'Combination');
-  const [apiKey, setApiKey] = useState(() => {
-    try {
-      return localStorage.getItem('glowai_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
+  const [skinType, setSkinType] = useState<SkinType>(currentProfile.skinType || 'Normal');
+
+  // 5-Question Onboarding Answers
+  const [questionnaire, setQuestionnaire] = useState<OnboardingQuestionnaireAnswers>(
+    currentProfile.onboardingQuestionnaire || DEFAULT_QUESTIONNAIRE
+  );
+
+  // Password Change State
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [passwordStatus, setPasswordStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+
+  // Privacy & Account Deletion State
+  const [deletePassword, setDeletePassword] = useState('');
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [privacyStatus, setPrivacyStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isProcessingDataAction, setIsProcessingDataAction] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setName(currentProfile.name || 'Glow User');
+      setEmail(userEmail || currentProfile.email || '');
+      setAge(currentProfile.age || 22);
+      setOccupation(currentProfile.occupation || 'Student');
+      setPrimaryConcern(currentProfile.primaryConcern || 'Skin Health & Radiance');
+      setSkinType(currentProfile.skinType || 'Normal');
+      setQuestionnaire(currentProfile.onboardingQuestionnaire || DEFAULT_QUESTIONNAIRE);
+      setPasswordStatus(null);
+      setPrivacyStatus(null);
+    }
+  }, [isOpen, currentProfile, userEmail]);
 
   if (!isOpen) return null;
 
@@ -49,25 +99,28 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
     setIsSaving(true);
     try {
-      if (apiKey.trim()) {
-        localStorage.setItem('glowai_gemini_api_key', apiKey.trim());
-      } else {
-        localStorage.removeItem('glowai_gemini_api_key');
-      }
-
       const trimmedEmail = email.trim();
       if (trimmedEmail) {
-        localStorage.setItem('glowai_user_email', trimmedEmail);
+        try {
+          localStorage.setItem('glowai_user_email', trimmedEmail);
+        } catch {}
       }
+
+      const resolvedSkinType: SkinType =
+        questionnaire.skinType !== 'Not Sure'
+          ? questionnaire.skinType
+          : (skinType || 'Normal');
 
       const updatedProfile: UserProfile = {
         ...currentProfile,
         name: name.trim(),
-        email: trimmedEmail || undefined,
-        age: age ? Number(age) : 20,
-        occupation: occupation.trim() || 'Student',
-        primaryConcern: primaryConcern || 'Acne & Pimple Control',
-        skinType: skinType || 'Combination',
+        email: trimmedEmail || currentProfile.email || undefined,
+        age: age ? Number(age) : 22,
+        occupation: occupation.trim() || 'Individual',
+        primaryConcern: primaryConcern || 'Skin Health & Radiance',
+        skinType: activeSection === 'questionnaire' ? resolvedSkinType : (skinType || 'Normal'),
+        onboardingQuestionnaire: questionnaire,
+        onboardingCompleted: true,
         updatedAt: new Date().toISOString()
       };
       await onSaveProfile(updatedProfile);
@@ -79,31 +132,72 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     }
   };
 
-  const handleCreateNewUser = async () => {
-    setIsSaving(true);
+  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordStatus(null);
+    if (!currentPassword) {
+      setPasswordStatus({ type: 'error', text: 'Please enter your current password.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordStatus({ type: 'error', text: 'New password must be at least 6 characters.' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordStatus({ type: 'error', text: 'New passwords do not match.' });
+      return;
+    }
+
+    setIsUpdatingPassword(true);
     try {
-      const newId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const newProfile: UserProfile = {
-        userId: newId,
-        name: name.trim() && name !== currentProfile.name ? name.trim() : 'New User',
-        email: email.trim() || undefined,
-        age: age ? Number(age) : 22,
-        occupation: occupation.trim() || 'Individual',
-        primaryConcern: primaryConcern || 'Skin Health & Radiance',
-        skinType: skinType || 'Normal',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
-      if (onSwitchUser) {
-        await onSwitchUser(newProfile);
-      } else {
-        await onSaveProfile(newProfile);
-      }
-      onClose();
-    } catch (err) {
-      console.error('Error switching user profile:', err);
+      await changeUserPassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPasswordStatus({ type: 'success', text: 'Password updated successfully.' });
+    } catch (err: any) {
+      setPasswordStatus({
+        type: 'error',
+        text: err?.message || 'Could not update password. Please verify your current password.'
+      });
     } finally {
-      setIsSaving(false);
+      setIsUpdatingPassword(false);
+    }
+  };
+
+  const handleClearImagesClick = async () => {
+    if (!onClearScanImages) return;
+    setPrivacyStatus(null);
+    setIsProcessingDataAction(true);
+    try {
+      await onClearScanImages();
+      setPrivacyStatus({ type: 'success', text: 'All stored facial images cleared while keeping metric history.' });
+    } catch (err: any) {
+      setPrivacyStatus({ type: 'error', text: err?.message || 'Failed to clear stored images.' });
+    } finally {
+      setIsProcessingDataAction(false);
+    }
+  };
+
+  const handleDeleteAccountClick = async () => {
+    setPrivacyStatus(null);
+    if (!deletePassword) {
+      setPrivacyStatus({ type: 'error', text: 'Enter your current password to confirm account deletion.' });
+      return;
+    }
+    setIsProcessingDataAction(true);
+    try {
+      await deleteUserAccountAndData(deletePassword);
+      setShowDeleteConfirm(false);
+      setDeletePassword('');
+      onAccountDeleted?.();
+    } catch (err: any) {
+      setPrivacyStatus({
+        type: 'error',
+        text: err?.message || 'Account deletion failed. Please verify your password.'
+      });
+    } finally {
+      setIsProcessingDataAction(false);
     }
   };
 
@@ -118,22 +212,67 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
           <X className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800">
+        <div className="flex items-center gap-3 mb-4 pb-4 border-b border-slate-800">
           <div className="w-12 h-12 rounded-2xl bg-teal-500/10 border border-teal-500/20 flex items-center justify-center text-teal-400 shrink-0">
             <User className="w-6 h-6" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-xl font-bold text-white">Glow User Account Setup</h3>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-xl font-bold text-white">Profile & Privacy Settings</h3>
               <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/30">
-                5 Details Required
+                Account Hub
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">Configure your 5 key details for customized facial analysis & zone reports</p>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Manage your personal profile, 5-question skin survey, password, and data privacy
+            </p>
           </div>
         </div>
 
+        {/* Section Tabs */}
+        <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-900/90 border border-slate-800 rounded-2xl mb-5">
+          <button
+            type="button"
+            onClick={() => setActiveSection('profile')}
+            className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all ${
+              activeSection === 'profile'
+                ? 'bg-teal-500 text-slate-950 shadow-sm'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <User className="w-3.5 h-3.5" />
+            <span>Profile</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection('questionnaire')}
+            className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all ${
+              activeSection === 'questionnaire'
+                ? 'bg-teal-500 text-slate-950 shadow-sm'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            <span>Skin Quiz</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection('security')}
+            className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all ${
+              activeSection === 'security'
+                ? 'bg-teal-500 text-slate-950 shadow-sm'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Security</span>
+          </button>
+        </div>
+
+        {activeSection !== 'security' ? (
         <form onSubmit={handleSubmit} className="space-y-4">
+          {activeSection === 'profile' ? (
+            <>
           
           {/* FIELD 1: Full Name */}
           <div>
@@ -254,77 +393,298 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             </div>
           </div>
 
-          {/* FIELD 6: Gemini API Key (Optional) */}
-          <div className="pt-2 border-t border-slate-800">
-            <label className="block text-xs font-bold text-slate-300 mb-1.5 uppercase tracking-wider flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Google Gemini API Key (Optional)</span>
-              </span>
-              {apiKey.trim() ? (
-                <span className="text-[10px] text-emerald-400 font-mono font-bold">Cloud Key Active</span>
-              ) : (
-                <span className="text-[10px] text-slate-500 font-mono">Local CV Engine Active</span>
-              )}
-            </label>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="AIzaSy... (Paste to enable Gemini 3.8/2.5 cloud vision)"
-              className="w-full px-4 py-2 rounded-xl bg-slate-800/80 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500 text-xs font-mono"
-            />
-            <p className="text-[10px] text-slate-400 mt-1">
-              Leave blank to use the on-device Computer Vision pixel engine. Get a free key at{' '}
-              <a href="https://aistudio.google.com" target="_blank" rel="noreferrer" className="text-teal-400 hover:underline">
-                aistudio.google.com
-              </a>.
-            </p>
-          </div>
+          {/* FIELD 6: History shortcut */}
+          {onOpenHistory && (
+            <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
+              <div className="text-xs text-slate-400">
+                Review past facial reports & score progress
+              </div>
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/30 text-xs font-bold inline-flex items-center gap-1.5 transition-all"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>View Scan History</span>
+              </button>
+            </div>
+          )}
+            </>
+          ) : (
+            <div className="space-y-3.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5 uppercase">
+                  1. What is your skin type?
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['Oily', 'Dry', 'Normal', 'Combination', 'Sensitive', 'Not Sure'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setQuestionnaire((q) => ({ ...q, skinType: opt }))}
+                      className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all ${
+                        questionnaire.skinType === opt
+                          ? 'bg-teal-500 text-slate-950 border-teal-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5 uppercase">
+                  2. What is your main skin concern?
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['Acne', 'Pimples', 'Dark Spots', 'Pigmentation', 'Dullness', 'None'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setQuestionnaire((q) => ({ ...q, mainConcern: opt }))}
+                      className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all ${
+                        questionnaire.mainConcern === opt
+                          ? 'bg-teal-500 text-slate-950 border-teal-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5 uppercase">
+                  3. How often does your skin feel dry?
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {(['Never', 'Sometimes', 'Often', 'Always'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setQuestionnaire((q) => ({ ...q, drynessFrequency: opt }))}
+                      className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all ${
+                        questionnaire.drynessFrequency === opt
+                          ? 'bg-teal-500 text-slate-950 border-teal-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5 uppercase">
+                  4. How much water do you drink daily?
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['Less than 1 litre', '1–2 litres', '2–3 litres', 'More than 3 litres'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setQuestionnaire((q) => ({ ...q, waterIntake: opt }))}
+                      className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all ${
+                        questionnaire.waterIntake === opt
+                          ? 'bg-teal-500 text-slate-950 border-teal-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5 uppercase">
+                  5. What is your primary skincare goal?
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {(['Clear Skin', 'Hydration', 'Glow', 'Acne Control', 'Even Skin Tone'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setQuestionnaire((q) => ({ ...q, skincareGoal: opt }))}
+                      className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all ${
+                        questionnaire.skincareGoal === opt
+                          ? 'bg-teal-500 text-slate-950 border-teal-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="p-3 bg-slate-800/60 rounded-2xl border border-slate-800 flex items-start gap-2.5 text-xs text-slate-400">
             <ShieldCheck className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
-            <p>Profile information dynamically customizes your clinical skin report and zone findings.</p>
+            <p>Profile and questionnaire details personalize your scan insights and GlowBot advice. AI credentials are protected server-side.</p>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-3 border-t border-slate-800">
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
             <button
               type="button"
-              onClick={handleCreateNewUser}
-              disabled={isSaving}
-              className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/30 text-xs font-bold transition-all active:scale-95"
-              title="Create a new isolated user session (User A, User B, User C)"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-400 hover:text-white transition-colors"
             >
-              <UserPlus className="w-4 h-4 text-teal-400" />
-              <span>+ New User Session</span>
+              Cancel
             </button>
 
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-400 hover:text-white transition-colors"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="submit"
-                disabled={isSaving || !name.trim()}
-                className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold shadow-lg shadow-teal-500/20 transition-all disabled:opacity-50"
-              >
-                {isSaving ? (
-                  <span>Saving...</span>
-                ) : (
-                  <>
-                    <Check className="w-4 h-4" />
-                    <span>Save Details</span>
-                  </>
-                )}
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={isSaving || !name.trim()}
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold shadow-lg shadow-teal-500/20 transition-all disabled:opacity-50"
+            >
+              {isSaving ? (
+                <span>Saving...</span>
+              ) : (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Save Changes</span>
+                </>
+              )}
+            </button>
           </div>
         </form>
+        ) : (
+          <div className="space-y-5">
+            {/* Change Password Form */}
+            <form onSubmit={handleChangePasswordSubmit} className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-teal-300">
+                <KeyRound className="w-4 h-4" />
+                <span>Change Password</span>
+              </div>
+
+              {passwordStatus && (
+                <div className={`p-2.5 rounded-xl text-xs font-medium border ${
+                  passwordStatus.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                }`}>
+                  {passwordStatus.text}
+                </div>
+              )}
+
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Current password"
+                className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (min 6 chars)"
+                  className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500"
+                />
+                <input
+                  type="password"
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isUpdatingPassword}
+                className="px-4 py-2 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-bold text-xs transition-all disabled:opacity-50"
+              >
+                {isUpdatingPassword ? 'Updating...' : 'Update Password'}
+              </button>
+            </form>
+
+            {/* Privacy & Retention Controls */}
+            <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+                <ShieldCheck className="w-4 h-4 text-teal-400" />
+                <span>Image Retention & Account Deletion</span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Your scan history is isolated to your Firebase UID. Facial images require explicit consent and are used strictly for aesthetic skin tracking, not medical diagnosis.
+              </p>
+
+              {privacyStatus && (
+                <div className={`p-2.5 rounded-xl text-xs font-medium border ${
+                  privacyStatus.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                }`}>
+                  {privacyStatus.text}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {onClearScanImages && (
+                  <button
+                    type="button"
+                    disabled={isProcessingDataAction}
+                    onClick={handleClearImagesClick}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 transition-all disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Clear Saved Scan Images</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm((prev) => !prev)}
+                  className="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs font-bold text-rose-300 inline-flex items-center gap-1.5 transition-all"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Delete Account & Data</span>
+                </button>
+              </div>
+
+              {showDeleteConfirm && (
+                <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 space-y-2.5">
+                  <p className="text-[11px] text-rose-200">
+                    This permanently deletes your account, profile, scan reports, and cart data. Enter your password to confirm:
+                  </p>
+                  <input
+                    type="password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="Confirm account password"
+                    className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-rose-500/40 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-rose-400"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isProcessingDataAction}
+                      onClick={handleDeleteAccountClick}
+                      className="px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-slate-950 font-black text-xs transition-all disabled:opacity-50"
+                    >
+                      {isProcessingDataAction ? 'Deleting...' : 'Permanently Delete Account'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDeleteConfirm(false);
+                        setDeletePassword('');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
       </div>
     </div>

@@ -13,7 +13,8 @@ import {
   Cpu,
   Menu,
   X,
-  Database
+  Database,
+  QrCode
 } from 'lucide-react';
 import { UserProfile } from '../types';
 import { UserProfileDropdown } from './UserProfileDropdown';
@@ -38,6 +39,7 @@ interface NavbarProps {
   onOpenHistory?: () => void;
   onOpenChats?: () => void;
   onOpenOrders?: () => void;
+  onOpenQrModal?: () => void;
   onLogout?: () => Promise<void>;
 }
 
@@ -59,6 +61,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenHistory,
   onOpenChats,
   onOpenOrders,
+  onOpenQrModal,
   onLogout
 }) => {
   const [isScrolled, setIsScrolled] = useState(false);
@@ -204,6 +207,22 @@ export const Navbar: React.FC<NavbarProps> = ({
             </motion.button>
           )}
 
+          {/* QR Access Button */}
+          {onOpenQrModal && (
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              type="button"
+              id="nav-qr-access-btn"
+              onClick={onOpenQrModal}
+              title="Open GlowAI QR Code Access"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all border cursor-pointer bg-slate-900/90 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-white"
+            >
+              <QrCode className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="hidden md:inline text-[11px]">QR</span>
+            </motion.button>
+          )}
+
           {/* Glow Shop Button */}
           <motion.button
             whileHover={{ scale: 1.03 }}
@@ -230,6 +249,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onOpenHistory={onOpenHistory || (() => setActiveTab('history'))}
               onOpenChats={onOpenChats || (() => setActiveTab('chat'))}
               onOpenOrders={onOpenOrders || onOpenShopModal}
+              onOpenQr={onOpenQrModal}
               onLogout={onLogout || (async () => {})}
             />
           ) : (

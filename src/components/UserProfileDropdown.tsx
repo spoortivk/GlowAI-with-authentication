@@ -9,7 +9,8 @@ import {
   Settings, 
   ChevronDown, 
   AlertTriangle,
-  X
+  X,
+  QrCode
 } from 'lucide-react';
 import { UserProfile } from '../types';
 
@@ -20,6 +21,7 @@ interface UserProfileDropdownProps {
   onOpenHistory: () => void;
   onOpenChats: () => void;
   onOpenOrders: () => void;
+  onOpenQr?: () => void;
   onLogout: () => Promise<void>;
 }
 
@@ -30,6 +32,7 @@ export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
   onOpenHistory,
   onOpenChats,
   onOpenOrders,
+  onOpenQr,
   onLogout
 }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -180,6 +183,20 @@ export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
                 <ShoppingBag className="w-4 h-4 text-amber-400" />
                 <span>My Orders</span>
               </button>
+
+              {onOpenQr && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    onOpenQr();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors text-left cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4 text-teal-400" />
+                  <span>QR Code Access</span>
+                </button>
+              )}
 
               <div className="my-1 border-t border-slate-800/80" />
 
