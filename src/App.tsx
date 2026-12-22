@@ -348,27 +348,28 @@ export function App() {
         try {
           localStorage.setItem('glowai_active_user_id', firebaseUser.uid);
         } catch {}
-        const loadedProfile = await loadUserDataForId(
+        await loadUserDataForId(
           firebaseUser.uid,
           firebaseUser.displayName || 'Glow User',
           22
         );
-        const shouldShowOnboarding =
-          isNewSignupRef.current || loadedProfile?.onboardingCompleted === false;
         isNewSignupRef.current = false;
-        setNeedsOnboarding(shouldShowOnboarding);
+        setNeedsOnboarding(false);
 
-        if (!shouldShowOnboarding) {
-          const target = redirectTabRef.current;
-          if (target) {
-            setActiveTab(target);
-            redirectTabRef.current = null;
-            setRedirectTabAfterAuth(null);
-          }
+        const target = redirectTabRef.current;
+        if (target) {
+          setActiveTab(target);
+          redirectTabRef.current = null;
+          setRedirectTabAfterAuth(null);
+        } else {
+          setActiveTabState('home');
         }
       } else {
         isNewSignupRef.current = false;
         setNeedsOnboarding(false);
+        redirectTabRef.current = null;
+        setRedirectTabAfterAuth(null);
+        setActiveTabState('home');
         setHistory([]);
         setCurrentReport(null);
         setCartItems([]);
@@ -697,26 +698,22 @@ export function App() {
 
           <AuthPage
             initialMode={authPageMode}
-            onAuthSuccess={async (user, isNewUser) => {
-              isNewSignupRef.current = !!isNewUser;
+            onAuthSuccess={async (user) => {
+              isNewSignupRef.current = false;
+              setNeedsOnboarding(false);
               setCurrentUser(user);
               setShowAuthPage(false);
               try {
                 localStorage.setItem('glowai_active_user_id', user.uid);
               } catch {}
-              const loadedProfile = await loadUserDataForId(user.uid, user.displayName || 'Glow User', 22);
-              const shouldOnboard = !!isNewUser || loadedProfile?.onboardingCompleted === false;
-              setNeedsOnboarding(shouldOnboard);
-              if (shouldOnboard) {
-                return;
-              }
+              await loadUserDataForId(user.uid, user.displayName || 'Glow User', 22);
               const target = redirectTabRef.current;
               if (target) {
                 setActiveTab(target);
                 redirectTabRef.current = null;
                 setRedirectTabAfterAuth(null);
               } else {
-                setActiveTab('home');
+                setActiveTabState('home');
               }
             }}
           />

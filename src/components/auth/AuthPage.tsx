@@ -67,6 +67,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
     setErrorMessage(null);
     setSuccessMessage(null);
   }, [mode]);
@@ -175,10 +179,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         cleanPhone || undefined, 
         age || 22
       );
-      setSuccessMessage(`Account created successfully! Let's personalize your 5-question skin profile, ${cleanName} ✨`);
+      setSuccessMessage(`Account created successfully! Welcome to GlowAI, ${cleanName} ✨`);
       setTimeout(() => {
         onAuthSuccess(user, true);
-      }, 900);
+      }, 600);
     } catch (err: any) {
       console.error('Signup error:', err);
       setErrorMessage(formatAuthError(err));
